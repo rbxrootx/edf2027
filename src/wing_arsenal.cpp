@@ -20,6 +20,7 @@ struct Inventory {
   LoadoutIds local{}, remote{}, wanted{};
   std::shared_ptr<const content::Catalog> archive;
   std::shared_ptr<const content::AssetReport> model;
+  std::shared_ptr<const ModelAsset> model_asset;
   uint32_t version=0;
   bool loading=false;
 };
@@ -99,16 +100,53 @@ std::jthread StartArsenal() {
           if(!stop.stop_requested()) {
             auto report=std::make_shared<content::AssetReport>(content::InspectBundle(*archive,*record,stop,player));
             if(!stop.stop_requested()) {
+              auto asset=std::make_shared<ModelAsset>();
+              asset->bytes=archive->Read(*record);
+              asset->layout=content::InspectModel(asset->bytes);
+              if(!report->motion.empty()) {
+                const auto* motion=archive->Find(report->motion);
+                if(!motion || (motion->kind!=content::Kind::Motion && motion->kind!=content::Kind::Animation))
+                  throw std::runtime_error("matched Wing motion record disappeared");
+                asset->motion_bytes=archive->Read(*motion);
+                if(content::InspectMotion(asset->motion_bytes).clips.size()!=report->best_clips)
+                  throw std::runtime_error("Wing motion clip count changed");
+              }
+              asset->textures.reserve(asset->layout.textures.size());
+              size_t loaded_textures=0;
+              auto same_name=[](std::string_view a,std::string_view b) {
+                if(a.size()!=b.size()) return false;
+                for(size_t i=0;i<a.size();++i) {
+                  auto lower=[](unsigned char ch) { return ch>='A' && ch<='Z'?ch+('a'-'A'):ch; };
+                  if(lower(a[i])!=lower(b[i])) return false;
+                }
+                return true;
+              };
+              for(const auto& name:asset->layout.textures) {
+                auto found=std::find_if(archive->records.begin(),archive->records.end(),[&](const auto& entry) {
+                  return entry.source==record->source && entry.group==record->group &&
+                         entry.kind==content::Kind::Texture && same_name(entry.name,name);
+                });
+                std::vector<uint8_t> image;
+                if(found!=archive->records.end()) {
+                  image=archive->Read(*found);
+                  if(image.size()<128 || image[0]!='D' || image[1]!='D' || image[2]!='S' || image[3]!=' ')
+                    throw std::runtime_error("invalid Wing texture DDS");
+                  ++loaded_textures;
+                }
+                asset->textures.push_back(std::move(image));
+              }
               REXLOG_INFO("Wing archive: {} ({} meshes, {} vertices, {} triangles, {} bones, {}/{} textures). "
-                          "Motion index: {} sets, best {} clips, {} shared bones. Model metadata only.",
+                          "Motion index: {} sets, best {} clips, {} shared bones. Runtime mesh bytes loaded: {}, motion: {}, DDS: {}/{}.",
                           report->name,report->model.parts.size(),report->model.vertices,report->model.triangles,
                           report->model.bones.size(),report->linked_textures,report->model.textures.size(),
-                          report->animation_sets,report->best_clips,report->match.shared);
+                          report->animation_sets,report->best_clips,report->match.shared,asset->bytes.size(),asset->motion_bytes.size(),
+                          loaded_textures,asset->textures.size());
               REXLOG_INFO("Wing binding check: {}/{} named actions, {}/{} gesture matches, {}/{} attachment bones",
                           report->bound_actions,report->actions,report->bound_appeals,report->appeals,
                           report->found_attachments,report->attachments);
               std::lock_guard lock(inv.mutex);
               inv.model=std::move(report);
+              inv.model_asset=std::move(asset);
             }
           }
         } catch(const std::exception& e) {
@@ -121,6 +159,10 @@ std::jthread StartArsenal() {
     std::lock_guard l(inv.mutex);
     inv.loading=false;
   });
+}
+std::shared_ptr<const ModelAsset> LoadedModel() {
+  auto& inv=Items(); std::lock_guard lock(inv.mutex);
+  return inv.model_asset;
 }
 std::shared_ptr<const List> Arsenal() {
   auto& inv=Items(); std::lock_guard l(inv.mutex);

@@ -10,15 +10,17 @@ using namespace edf::content;
 int main(int argc,char** argv) {
   try {
     Catalog cat;
-    const char* usage="edf_content_scan [--find TEXT] [--model NAME.mdb] [--actors] [--class NAME] [--armory] [--equipment] [--maps] [--shaders] FILE ...\n";
+    const char* usage="edf_content_scan [--find TEXT] [--model NAME.mdb] [--model-layout] [--motion-clips] [--actors] [--class NAME] [--armory] [--equipment] [--maps] [--shaders] FILE ...\n";
     if(argc<2) { std::cout<<usage;return 2; }
     std::string query,model,type;
-    bool weapons=false,shaders=false,actors=false,maps=false,equipment=false;
+    bool weapons=false,shaders=false,actors=false,maps=false,equipment=false,model_layout=false,motion_clips=false;
     for(int i=1;i<argc;++i) {
       const std::string_view opt=argv[i];
       if(opt=="--help") {std::cout<<usage; return 0;}
       if(opt=="--find" && i+1<argc) query=argv[++i];
       else if(opt=="--model" && i+1<argc) model=argv[++i];
+      else if(opt=="--model-layout") model_layout=true;
+      else if(opt=="--motion-clips") motion_clips=true;
       else if(opt=="--maps") maps=true;
       else if(opt=="--actors") actors=true;
       else if(opt=="--class" && i+1<argc) type=argv[++i];
@@ -73,6 +75,24 @@ int main(int argc,char** argv) {
       std::cout<<"\nSource "<<cat.sources.at(rec->source).path.filename().string()
                <<", resource group at "<<rec->group<<", "<<rec->stored<<" bytes stored\n"
                <<Describe(report);
+      if(model_layout) {
+        for(size_t i=0;i<report.model.parts.size();++i) {
+          const auto& part=report.model.parts[i];
+          std::cout<<"  Mesh "<<i<<" "<<part.name<<" material="<<part.material
+                   <<" vertices="<<part.vertices<<" indices="<<part.indices
+                   <<" stride="<<part.stride<<"\n";
+          for(const auto& field:part.layout)
+            std::cout<<"    "<<field.semantic<<" channel="<<field.channel
+                     <<" format="<<field.format<<" offset="<<field.offset<<"\n";
+        }
+      }
+      if(motion_clips && !report.motion.empty()) {
+        const auto* motion=cat.Find(report.motion);
+        if(!motion) throw std::runtime_error("matched model motion was not found");
+        const auto clips=InspectMotion(cat.Read(*motion));
+        for(const auto& clip:clips.clips)
+          std::cout<<"  Motion clip "<<clip.name<<" frames="<<clip.frames<<" duration="<<clip.seconds<<"\n";
+      }
       if(owner) {
         std::set<std::string> variants;
         for(const auto& ref:owner->models) if(ref.resolved) variants.insert(ref.name);

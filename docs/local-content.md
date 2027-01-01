@@ -53,10 +53,18 @@ Use `--edf_wing_trace=true` to log live measurements.
 This is an experimental gameplay mod. Flight forces and collisions run in
 the EDF 2017 soldier simulation. The weapon path sets numerical parameters
 on EDF 2017 weapon objects. Bullet behavior, homing, secondary fire, cluster
-effects, visuals and sound can differ from EDF 4.1. The visible player is
-the EDF 2017 soldier. The model, animation, map, shader and texture readers
-report metadata. They do not render the EDF 4.1 body, play motion clips,
-run its scripts or inject its shader programs.
+effects, visuals and sound can differ from EDF 4.1. With a readable local
+`Root.cpk`, the native renderer draws the archived `PaleWing.mdb` mesh and its
+bound DDS diffuse textures in place of the EDF 2017 soldier body. It samples
+the matching original `CAS`/`CANM` motion for idle, forward walk, forward run
+and neutral flight. Other motions currently use those limited states. The
+game's soldier simulation and gameplay collision remain authoritative. The
+EDF 2017 weapon meshes and face attachments are hidden on a successful Wing
+draw because their Ranger poses do not line up with the imported rig. Weapon
+firing still works, although the old firing socket can place effects near the
+upper torso. Original EDF 4.1 weapon meshes are not yet rendered. The
+map, shader and effect readers still report metadata and do not execute the
+EDF 4.1 scripts or shader programs.
 
 ## Run the inspector independently
 
@@ -71,6 +79,7 @@ ctest --test-dir out/content --output-on-failure
 $game = "D:\SteamLibrary\steamapps\common\Earth Defense Force 4.1"
 $scan = ".\out\content\edf_content_scan.exe"
 & $scan --class PaleWing --model PaleWing.mdb --armory --maps --shaders "$game\Root.cpk" "$game\Chunk01.cpk" "$game\DX11.cpk"
+& $scan --model PaleWing.mdb --model-layout --motion-clips "$game\Root.cpk"
 & $scan --equipment "$game\Root.cpk"
 & $scan --actors "$game\Root.cpk"
 & $scan --class GiantSpider "$game\Root.cpk"
@@ -81,6 +90,7 @@ $scan = ".\out\content\edf_content_scan.exe"
 | --- | --- |
 | `--class NAME` | Scene class, fixed AI equipment, model references, distance thresholds, motion path, bindings and attachments |
 | `--model NAME.mdb` | Local resource group, table bounds, mesh indices, bones, materials, texture links and candidate motions |
+| `--model-layout` and `--motion-clips` | Vertex semantics for each mesh and original named motion clips for the selected model |
 | Both together | Named action and gesture matches, attachment links and model variants for the selected player |
 | `--armory` | Weapon counts, revision, model references and muzzle texture headers |
 | `--equipment` | Armory plus a tab-separated list of IDs, names and numerical parameters |

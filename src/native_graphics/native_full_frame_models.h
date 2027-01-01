@@ -21,6 +21,12 @@
 #include <vector>
 
 namespace edf::native {
+// Set by the imported Wing model draw for this view only. The original
+// soldier body and its Ranger face/weapon visuals are omitted only after
+// the archive mesh was submitted. Gameplay weapon objects remain active.
+inline thread_local std::array<uint32_t,2> native_wing_replaced_objects{};
+inline thread_local uint32_t native_wing_suppressed_count=0;
+inline thread_local uint32_t native_wing_suppressed_attachments=0;
 // The full-frame renderer's Models pass (kNativeFramePassOrder "models", and
 // the model half of "transparent"): every model the renderable registry
 // published, drawn from the registry snapshot and the pass camera alone. It

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "host.h"
+#include "wing_model.h"
 #include "../../native_ab_alternate.h"
 #include "../../native_frame_times.h"
 #include "../../native_fsr.h"
@@ -698,7 +699,9 @@ class NativeFullFrameHost final : public edf::native::NativeFrameHost {
     const bool collect=(name=="models" || name=="static_world") && edf::native::NativeRayLightingOn();
     {
       edf::native::NativeShadowCapture capture(collect ? &ray_casters_ : nullptr);
+      if(name=="models") edf::native::native_wing_replaced_objects=edf::native::DrawWingArchiveModel(context);
       pass.Record(context);
+      if(name=="models") edf::native::native_wing_replaced_objects={};
     }
     if(collect && name=="static_world") ShadeWorld(context);
     // FSR: the opaque-only colour (sky, opaque models, static world), after

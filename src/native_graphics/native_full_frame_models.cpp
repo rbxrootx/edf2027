@@ -136,10 +136,14 @@ NativeFullFrameModelPlan PlanNativeFullFrameModels(const NativeRenderRegistrySna
       if(item.key<256) { ++stats.bucket_zero; mark(entry,NativeCoverageStatus::Parity,"bucket_zero"); continue; }
     }
     auto& list=item.transparent?plan.transparent:plan.opaque;
-    if(posed) list.push_back(item);
+    const bool replaced=std::find(native_wing_replaced_objects.begin(),native_wing_replaced_objects.end(),entry.object)
+                        !=native_wing_replaced_objects.end();
+    if(posed && !replaced) list.push_back(item);
+    else if(posed && replaced) ++native_wing_suppressed_count;
     // 820DEA08: 8210AE48's model, the face (820DB268), then the weapons (820DE790).
     for(size_t index=0;index<entry.attachments.size();++index) {
       if(!attached(entry.attachments[index])) continue;
+      if(replaced) { ++native_wing_suppressed_attachments; continue; }
       auto attachment=item; attachment.attachment=int32_t(index);
       list.push_back(attachment); ++stats.attachments;
     }

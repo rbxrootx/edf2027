@@ -266,7 +266,15 @@ class NativeFullFrameModelsPass final : public edf::native::NativeFramePass {
         case NativeFullFrameModelPhase::Done: break;
       }
     };
+    native_wing_suppressed_count=0;
+    native_wing_suppressed_attachments=0;
     auto frame=std::make_shared<NativeFullFrameModelFrame>(models_.Build(*registry,camera,pass,sources,phase));
+    if(native_wing_suppressed_count) {
+      static uint64_t frames_suppressed=0;
+      if(++frames_suppressed==1 || frames_suppressed%1000==0)
+        REXLOG_INFO("Wing MDB replacement: suppressed {} Ranger base and {} old face/weapon visual(s), frames={}",
+          native_wing_suppressed_count,native_wing_suppressed_attachments,frames_suppressed);
+    }
     stage.reset();
     if(pass.census) { CoverageCensus().Add(frame->plan.census); CoverageCensus().Add(frame->census); }
     auto transparent=std::make_shared<NativeFullFrameModelFrame>();

@@ -12,8 +12,9 @@ game data separate from the build.
    pass `--game_data_root="D:\Games\EDF2017\extracted"`.
 2. In **New Game → Select Mode**, choose **Class** to switch between Ranger
    and Wing Diver. Set Wing equipment on the same page. The airborne class
-   uses the 2017 player model, movement hooks and a shared charge bar. A
-   [local EDF 4.1 catalog](local-content.md) enables the full weapon list.
+   uses movement hooks and a shared charge bar. A [local EDF 4.1 catalog](local-content.md)
+   enables the full weapon list and renders the archived Wing Diver character
+   model, diffuse textures and selected original motion clips.
 3. For a short test use **Map Lab → Proving Ground**, then choose **Arrival**
    and a difficulty. Press **F3** in the street. For a fight with timed
    reinforcements choose **City Ambush** on Arrival.

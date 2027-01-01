@@ -1,5 +1,6 @@
 #pragma once
 #include "content/arsenal.h"
+#include "content/scene_data.h"
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -15,6 +16,15 @@ struct Hud {
 };
 using WeaponInfo=edf::content::WeaponInfo;
 using LoadoutIds=std::array<uint32_t,2>;
+struct ModelAsset {
+  edf::content::ModelInfo layout;
+  std::vector<uint8_t> bytes;
+  std::vector<uint8_t> motion_bytes;
+  // Same order as layout.textures. Entries are decoded DDS bytes from the
+  // mounted resource group, with an empty entry for an unavailable texture.
+  std::vector<std::vector<uint8_t>> textures;
+};
+std::shared_ptr<const ModelAsset> LoadedModel();
 std::jthread StartArsenal();
 std::shared_ptr<const std::vector<WeaponInfo>> Arsenal();
 std::string_view CategoryName(unsigned index);

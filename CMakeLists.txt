@@ -193,7 +193,7 @@ if(WIN32)
         src/native_graphics/bridge/hook_timing.cpp src/native_graphics/bridge/bridge_state.cpp)
     # The full frame's host and passes, out of the bridge the same way (bridge_helpers.h is what they share).
     target_sources(edf2027 PRIVATE src/native_graphics/edf/full_frame/full_frame_shared.cpp
-        src/native_graphics/edf/full_frame/host.cpp src/native_graphics/edf/full_frame/sky_pass.cpp
+        src/native_graphics/edf/full_frame/host.cpp src/native_graphics/edf/full_frame/wing_model.cpp src/native_graphics/edf/full_frame/wing_motion.cpp src/native_graphics/edf/full_frame/sky_pass.cpp
         src/native_graphics/edf/full_frame/static_world_pass.cpp src/native_graphics/edf/full_frame/models_pass.cpp
         src/native_graphics/edf/full_frame/effects_pass.cpp src/native_graphics/edf/full_frame/transparent_pass.cpp)
     # The hooks, by subsystem, out of the bridge the same way (bridge_shared.h is what they share with it).

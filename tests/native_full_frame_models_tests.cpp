@@ -124,6 +124,28 @@ void Visibility() {
       "plan routes every rejection");
   }
 }
+void WingArchiveReplacement() {
+  NativeRenderRegistrySnapshot snapshot;
+  auto pilot=Entry(101,{0,0,100});
+  auto ranger=Entry(202,{1,0,100});
+  pilot->attachments.push_back({{pilot->models[0].instance,pilot->models[0].layout},0,pilot->pose});
+  pilot->attachments.push_back({{pilot->models[0].instance,pilot->models[0].layout},0,pilot->pose});
+  snapshot.entries.push_back(pilot);
+  snapshot.entries.push_back(ranger);
+  native_wing_replaced_objects={};
+  auto plan=PlanNativeFullFrameModels(snapshot,MakeCamera());
+  Require(plan.opaque.size()==4,"both soldier bases and the pilot face/weapon visuals draw before replacement");
+  native_wing_replaced_objects={pilot->object,0};
+  native_wing_suppressed_count=0;
+  native_wing_suppressed_attachments=0;
+  plan=PlanNativeFullFrameModels(snapshot,MakeCamera());
+  Require(plan.opaque.size()==1 && plan.opaque[0].entry==ranger.get() &&
+          native_wing_suppressed_count==1 && native_wing_suppressed_attachments==2,
+          "Wing archive draw suppresses the pilot base and old face/weapon visuals, while keeping other players");
+  native_wing_replaced_objects={};
+  plan=PlanNativeFullFrameModels(snapshot,MakeCamera());
+  Require(plan.opaque.size()==4,"failed archive draw leaves the original soldier and attachments visible");
+}
 // Interpolated frames draw poses blended from the previous tick's, so an
 // entry culled at its tick's bound but visible at the previous tick's is
 // drawn (not a slot-4 call), with the LOD and key of its current bound;
@@ -2896,7 +2918,7 @@ int main(int argc,char** argv) {
       UfoFrames(device);
       return 0;
     }
-    Visibility(); MovingVisibility(); Lod(); Constants(); SortKeys(); Instancing(); OpaqueOrderAroundBlending(); InstancedWorlds(); BaseState();
+    Visibility(); WingArchiveReplacement(); MovingVisibility(); Lod(); Constants(); SortKeys(); Instancing(); OpaqueOrderAroundBlending(); InstancedWorlds(); BaseState();
     SourceTable(); SourceMemo(); MaterialCache(); RigidInstancing(); InstancedCache(); BrokenObjects(); OtherPassClasses();
     AttachmentsFollowTheModel(); PoseSource(); ObjectConstantOverrides(); PoolCallOrder(); PoolCarry(); GatherWalk();
     // The skinned material path against full captures, on both backends (WARP).
