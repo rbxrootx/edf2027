@@ -29,9 +29,9 @@ def command_line(executable: Path, paths: dict[str, Path], options: dict[str, st
 
 
 def launch_game(executable: Path, paths: dict[str, Path], options: dict[str, str] | None = None,
-                *, pad_bind: str | None = None) -> subprocess.Popen:
+                *, environment: dict[str, str] | None = None) -> subprocess.Popen:
     exe = executable.resolve()
     if not exe.is_file():
         raise ValueError("EDF2027 executable does not exist")
-    env = dict(os.environ, EDF_PAD_BIND=pad_bind) if pad_bind else None
+    env = dict(os.environ, **environment) if environment else None
     return subprocess.Popen(command_line(exe, paths, options), cwd=exe.parent, env=env)

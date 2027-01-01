@@ -1,22 +1,16 @@
-"""Select only connected Tailscale interfaces and known online peers."""
-import ipaddress
-import json
-import subprocess
+"""Launch into EDF's native co-op menu with the resolved mod fingerprint."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from game_launch import launch_game
+from mod_manager import Mod, content_digest
 
 
-def online_address(peer=None):
-    try:
-        result = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
-                                timeout=4, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        state = json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        raise ValueError("Open Tailscale on this PC and sign in, then retry.") from error
-    network = ipaddress.IPv4Network("100.64.0.0/10")
-    local = next((ip for ip in state.get("TailscaleIPs") or []
-                  if ipaddress.ip_address(ip) in network), None)
-    if state.get("BackendState") != "Running" or not local:
-        raise ValueError("Connect Tailscale on both PCs and share the host PC with your friend, then retry.")
-    if peer and not any(item.get("Online") and peer in (item.get("TailscaleIPs") or [])
-                        for item in (state.get("Peer") or {}).values()):
-        raise ValueError("The invited PC is not an online Tailscale peer. Check device sharing and the invite.")
-    return local
+def launch_online(executable: Path, paths: dict[str, Path], ordered: list[Mod],
+                  page: str = "online"):
+    if page not in {"online", "host", "join", "map"}:
+        raise ValueError("Unknown game menu page")
+    # The game owns all networking, clipboard interaction and room credentials.
+    environment = {"EDF_COOP_PAGE": page, "EDF_COOP_CONTENT": content_digest(ordered)}
+    return launch_game(executable, paths, environment=environment)

@@ -154,6 +154,35 @@ def _assets(mod: Mod) -> dict[str, tuple[Path, Path]]:
     return result
 
 
+def content_digest(mods: list[Mod]) -> str:
+    """Compare resolved content by name and bytes, independent of install paths."""
+    import hashlib
+    if not mods:
+        return ""  # Compatible with a vanilla game launched directly into F5.
+    digest = hashlib.sha256()
+
+    def entry(name: str, value: bytes) -> None:
+        key = name.encode("utf-8")
+        digest.update(len(key).to_bytes(4, "big") + key)
+        digest.update(len(value).to_bytes(8, "big") + value)
+
+    overrides = {}
+    for mod in resolve_mods(mods):
+        entry(mod.id, mod.version.encode("utf-8"))
+        overrides.update(_assets(mod))
+        for action in mod.menu_actions:
+            entry(action.label, action.script.encode("utf-8"))
+    for name in ("startup", "mission"):
+        entry(name, combine_scripts(mods, name).encode("utf-8"))
+    for key, (_, path) in sorted(overrides.items()):
+        with path.open("rb") as src:
+            item = hashlib.sha256()
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                item.update(block)
+            entry(key, item.digest())
+    return digest.hexdigest()
+
+
 def preview_assets(mods: list[Mod]) -> tuple[int, list[str]]:
     """Count effective overrides and identify paths replaced by multiple packs."""
     owner: dict[str, str] = {}

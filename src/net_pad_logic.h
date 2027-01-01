@@ -11,7 +11,7 @@
 namespace edf::net {
 
 inline constexpr size_t kPacketBytes = 32;
-inline constexpr uint8_t kProtocolVersion = 1;
+inline constexpr uint8_t kPadProtocolVersion = 1;
 
 struct PadPacket {
   uint32_t sequence = 0;
@@ -45,7 +45,7 @@ inline std::optional<uint64_t> ParseToken(std::string_view text) {
 
 inline std::optional<PadPacket> DecodePacket(std::span<const uint8_t> bytes, uint64_t expected_token) {
   if (bytes.size() != kPacketBytes || bytes[0] != 'E' || bytes[1] != 'D' ||
-      bytes[2] != 'F' || bytes[3] != 'P' || bytes[4] != kProtocolVersion ||
+      bytes[2] != 'F' || bytes[3] != 'P' || bytes[4] != kPadProtocolVersion ||
       bytes[5] != 1 || bytes[6] != 0 || bytes[7] != 0 ||
       !expected_token || Read64(bytes, 12) != expected_token)
     return std::nullopt;

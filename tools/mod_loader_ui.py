@@ -95,12 +95,11 @@ class ModLoader(tk.Toplevel):
             ttk.Button(controls, text=label, command=action).pack(side="left", padx=(0, 7))
         lan_controls = ttk.Frame(frame)
         lan_controls.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(0, 8))
-        ttk.Button(lan_controls, text="Host LAN co-op", command=lambda: self.run(True, lan=True)).pack(side="left")
-        ttk.Button(lan_controls, text="Join LAN co-op", command=self.join_lan).pack(side="left", padx=(8, 0))
-        ttk.Button(lan_controls, text="Host online", command=lambda: self.run(True, lan=True, online=True)).pack(
-            side="left", padx=(10, 0))
-        ttk.Button(lan_controls, text="Join online", command=lambda: self.join_lan(True)).pack(side="left", padx=8)
-        ttk.Label(lan_controls, text="Online via Tailscale").pack(side="left")
+        ttk.Button(lan_controls, text="Host LAN stream", command=lambda: self.run(True, lan=True)).pack(side="left")
+        ttk.Button(lan_controls, text="Join LAN stream", command=self.join_lan).pack(side="left", padx=(8, 0))
+        ttk.Button(lan_controls, text="Play online", command=lambda: self.run(True, online=True)).pack(
+            side="left", padx=(14, 8))
+        ttk.Label(lan_controls, text="Opens co-op in game   /   Separate screens").pack(side="left")
         ttk.Label(frame, textvariable=self.status_var, wraplength=760).grid(
             row=8, column=0, columnspan=3, sticky="w")
 
@@ -289,9 +288,9 @@ class ModLoader(tk.Toplevel):
                 report += f"\n...and {len(conflicts) - 25} more"
         messagebox.showinfo("Mod stage preview", report, parent=self)
 
-    def join_lan(self, online=False) -> tk.Toplevel:
+    def join_lan(self) -> tk.Toplevel:
         window = tk.Toplevel(self)
-        window.title("Join EDF2027 online via Tailscale" if online else "Join EDF2027 LAN co-op")
+        window.title("Join EDF2027 LAN stream")
         window.geometry("850x210")
         frame = ttk.Frame(window, padding=14)
         frame.pack(fill="both", expand=True)
@@ -314,9 +313,6 @@ class ModLoader(tk.Toplevel):
         def join() -> None:
             try:
                 details = parse_join_command(invitation.get())
-                if online:
-                    from online_coop import online_address
-                    online_address(details.host)
                 arguments = [sys.executable, str(Path(__file__).with_name("lan_client.py").resolve()),
                              details.host, "--token", details.token,
                              "--pad-port", str(details.pad_port),
@@ -342,16 +338,13 @@ class ModLoader(tk.Toplevel):
         frame = ttk.Frame(window, padding=14)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="Give this invitation to player 2. Choose the IP address they can reach.").pack(anchor="w")
-        online_ip = getattr(session, "online_ip", None)
-        addresses = (online_ip,) if online_ip else lan_addresses()
-        if online_ip:
-            window.title("Online co-op • Share this invite privately with your Tailscale peer")
+        addresses = lan_addresses()
         address = tk.StringVar(value=addresses[0])
         row = ttk.Frame(frame)
         row.pack(fill="x", pady=(10, 8))
         ttk.Label(row, text="Host IPv4").pack(side="left")
         ttk.Combobox(row, textvariable=address, values=addresses, width=22,
-                     state="readonly" if online_ip else "normal").pack(side="left", padx=(8, 0))
+                     state="normal").pack(side="left", padx=(8, 0))
         if addresses == ("127.0.0.1",):
             ttk.Label(row, text="Enter this PC's LAN IP; 127.0.0.1 only works on this PC.").pack(
                 side="left", padx=(10, 0))
@@ -403,17 +396,14 @@ class ModLoader(tk.Toplevel):
         if self.busy:
             return
         if lan and self.lan_session and self.lan_session.process.poll() is None:
-            if online != bool(getattr(self.lan_session, "online_ip", None)):
-                messagebox.showinfo("Session running", "Close the current game before switching networks.", parent=self)
-                return
             self.show_lan_invite(self.lan_session)
             return
         game, output = Path(self.game_var.get()), Path(self.output_var.get())
         selected_ids = [mod.id for mod in self.mods if mod.id in self.enabled]
-        if not selected_ids and not lan:
+        if not selected_ids and not (lan or online):
             messagebox.showerror("No mods selected", "Enable at least one mod.", parent=self)
             return
-        if lan and not selected_ids and not (game / "default.xex").is_file():
+        if (lan or online) and not selected_ids and not (game / "default.xex").is_file():
             messagebox.showerror("No game files", "Choose an extracted game folder with default.xex.", parent=self)
             return
         exe = Path(self.exe_var.get()) if self.exe_var.get() else None
@@ -433,9 +423,6 @@ class ModLoader(tk.Toplevel):
 
         def worker() -> None:
             try:
-                if online:
-                    from online_coop import online_address
-                    online_address()
                 if ordered:
                     originals, overrides, conflicts = stage_mods(game, ordered, output)
                     data_root = output
@@ -452,9 +439,13 @@ class ModLoader(tk.Toplevel):
                             flag = "edf_exec" if name == "startup" else "edf_exec_mission"
                             paths[flag] = path
                     if lan:
-                        session = launch_lan_host(exe, paths, online=online)
+                        session = launch_lan_host(exe, paths)
+                    elif online:
+                        from online_coop import launch_online
+                        launch_online(exe, paths, ordered)
                     else:
-                        launch_game(exe, paths)
+                        from mod_manager import content_digest
+                        launch_game(exe, paths, environment={"EDF_COOP_CONTENT": content_digest(ordered)})
                 message = (f"{'Launched' if launch else 'Staged'} {len(ordered)} mods; "
                            f"{originals} game files, {overrides} overrides, {len(conflicts)} conflicts. "
                            f"Game files: {data_root}")
