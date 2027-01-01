@@ -85,6 +85,23 @@ class NativePacingClock {
     // Split before multiplying: exact 60 Hz boundaries, no rounded-period drift.
     return baseline_ + (ns / 1000000000) * 60 + (ns % 1000000000) * 60 / 1000000000;
   }
+  // Smallest wait to the requested tick on the same timeline as Sample().
+  // A long time scale or an unexpected divisor must still let the caller
+  // recheck its state. Typical calls wait one tick, or less.
+  std::chrono::nanoseconds Until(Clock::time_point now, uint64_t target) const {
+    using ns = std::chrono::nanoseconds;
+    const uint64_t tick = Sample(now);
+    if (tick >= target) return ns::zero();
+    constexpr int64_t max_wait = 50000000;
+    const uint64_t elapsed = std::chrono::duration_cast<ns>(now - epoch_).count();
+    if (rate_ == 60.0) {
+      if (target - tick > 3) return ns(max_wait);
+      const uint64_t phase = ((elapsed % 1000000000) * 60) % 1000000000;
+      return ns(((target - tick) * 1000000000 - phase + 59) / 60);
+    }
+    const double wait = (double(target - tick) - ScaledFraction(elapsed)) * 1e9 / rate_;
+    return ns(wait >= max_wait ? max_wait : int64_t(wait) + 1);
+  }
   uint32_t PhasePercent(Clock::time_point now) const {
     (void)Sample(now); // Same initialization/backwards-time contract.
     const auto ns=static_cast<uint64_t>(

@@ -1,0 +1,56 @@
+# Fresh isolated profile, Ranger, default input bindings and no co-op session.
+# See docs/native-menu-validation.md for expected menu transitions.
+clock game
+
+# Start, first-run confirmation and New Game.
+6000 290 0010
+10500 270 0010
+14500 300 0010
+17000 190 1000
+20000 190 1000
+
+# Y opens Operations. Back from Graphics should keep the Graphics row.
+23000 150 8000
+24800 150 0002
+26600 150 1000
+28400 150 2000
+30200 150 0001
+32000 150 1000
+33800 150 2000
+35600 150 2000
+
+# Up from Campaign wraps to Class. Select Wing Diver and open equipment.
+37400 150 0001
+39200 150 1000
+41000 150 0002
+42800 150 1000
+44600 150 0002
+46400 150 1000
+48200 150 1000
+
+# Right switches category. Back out of the confirmation without equipping.
+50000 150 0008
+51800 150 1000
+53600 150 2000
+55400 150 2000
+57200 150 2000
+59000 150 2000
+
+# Down from Class wraps to Campaign. Inspect the Ranger equipment page
+# and return to Headquarters without changing the selected Wing loadout.
+60800 150 0002
+62600 150 1000
+64800 150 1000
+72000 150 0002
+73800 150 1000
+76000 150 2000
+
+# Open Mission Selection, return, select Arrival, launch, skip intro, pause.
+79000 150 0001
+81000 150 1000
+83000 150 2000
+85000 150 1000
+87000 150 1000
+89000 150 1000
+93200 150 0010
+118000 150 0010

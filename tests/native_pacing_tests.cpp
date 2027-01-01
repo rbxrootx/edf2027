@@ -15,6 +15,25 @@ int main() {
   };
   NativePacingClock clock;
   {
+    NativePacingClock timer;
+    constexpr auto epoch=NativePacingClock::Clock::time_point{};
+    timer.Reset(epoch, 42);
+    for (int64_t t : {0LL, 16666666LL, 16666667LL, 33333333LL, 999999999LL, 31535999999003LL}) {
+      const auto now = epoch + nanoseconds(t);
+      const auto current = timer.Sample(now);
+      check(timer.Until(now, current) == nanoseconds(0), "already reached tick should not wait");
+      for (uint64_t n=1; n<=3; ++n) {
+        const auto due = now + timer.Until(now, current+n);
+        check(timer.Sample(due)==current+n && timer.Sample(due-nanoseconds(1))==current+n-1,
+              "frame wait missed exact boundary");
+      }
+    }
+    timer.SetRate(epoch+milliseconds(10), 30);
+    const auto now=epoch+milliseconds(11);
+    check(timer.Sample(now+timer.Until(now,43))==43, "scaled tick was released early");
+    check(timer.Until(now,3000000)<=milliseconds(50), "long waits must resample");
+  }
+  {
     NativeModelPoseHistory poses;
     std::vector<NativePoseMatrix> input{{2,0,0,0, 0,3,0,0, 0,0,4,0, 0,0,0,1}},output;
     poses.Sample(input,100,0,output);

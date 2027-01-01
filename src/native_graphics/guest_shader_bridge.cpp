@@ -349,10 +349,11 @@ std::optional<NativeTexture> DispatchNativeFsrLocked(Bridge& state,uint32_t owne
   if(!scene.color.sampled.content_valid || !scene.color.sampled.backend || !state.scene_backend) return std::nullopt;
   try {
     // The render size the frame was drawn at (the output's for native AA).
-    const auto width=fsr.upscaler.width(),height=fsr.upscaler.height();
+    const auto width=fsr.scale.render_width,height=fsr.scale.render_height;
     const auto display_width=scene.color.sampled.width,display_height=scene.color.sampled.height;
-    if(fsr.upscaler.display_width()!=display_width || fsr.upscaler.display_height()!=display_height ||
-       fsr.scale.render_width!=width || fsr.scale.render_height!=height)
+    if(fsr.scale.display_width!=display_width || fsr.scale.display_height!=display_height ||
+       (!fsr.dlss && (fsr.upscaler.width()!=width || fsr.upscaler.height()!=height ||
+                      fsr.upscaler.display_width()!=display_width || fsr.upscaler.display_height()!=display_height)))
       throw std::runtime_error("the scene or the upscaler changed size since the frame was armed");
     const auto plan=PlanNativeFsrMotion(fsr.motion,fsr.camera);
     const auto reasons=fsr.resets.Next({fsr.helper_frame,width,height,scene.color.format,fsr.mode,NativeAbNativeSide(),
@@ -374,7 +375,14 @@ std::optional<NativeTexture> DispatchNativeFsrLocked(Bridge& state,uint32_t owne
     inputs.frame_ms=frame_ms;
     inputs.reset=reasons!=0;
     inputs.camera=plan.camera;
-    fsr.upscaler.Dispatch(*state.scene_backend,SceneRecorderLocked(state),inputs);
+    NativeTexture output;
+    if(fsr.dlss) {
+      output.backend=fsr.ngx.Dispatch(*state.scene_backend,SceneRecorderLocked(state),inputs,
+        {width,height},{display_width,display_height});
+    } else {
+      fsr.upscaler.Dispatch(*state.scene_backend,SceneRecorderLocked(state),inputs);
+      output.backend=fsr.upscaler.output();
+    }
     // The raw pass left the recorder with no bindings (EndExternal).
     ++state.bind_generation;
     state.recorded={};
@@ -384,18 +392,16 @@ std::optional<NativeTexture> DispatchNativeFsrLocked(Bridge& state,uint32_t owne
     // workstream B lands) are worth a line each, sparsely.
     static uint64_t logged_resets=0;
     if((reasons&~kNativeFsrResetMotion) && (++logged_resets<=8 || !(logged_resets&(logged_resets-1))))
-      REXLOG_INFO("FSR history reset: {} (frame={} count={})",NativeFsrResetTracker::Describe(reasons),fsr.helper_frame,logged_resets);
+      REXLOG_INFO("{} history reset: {} (frame={} count={})",fsr.dlss?"DLSS":"FSR",NativeFsrResetTracker::Describe(reasons),fsr.helper_frame,logged_resets);
     if(fsr.dispatched<=4 || fsr.dispatched%1000==0)
-      REXLOG_INFO("FSR dispatch: count={} mode={} {}x{} -> {}x{} jitter=({:.4f},{:.4f})px phase={}/{} reset={} reactive={} motion={} near={} far={} fov_y={:.4f}{} sharpness={:.2f} dropped={} failures={}",
-        fsr.dispatched,NativeFsrModeName(fsr.mode),width,height,display_width,display_height,inputs.jitter.pixel_x,inputs.jitter.pixel_y,fsr.index,fsr.upscaler.JitterPhaseCount(),
+      REXLOG_INFO("{} dispatch: count={} mode={} {}x{} -> {}x{} jitter=({:.4f},{:.4f})px phase={}/{} reset={} reactive={} motion={} near={} far={} fov_y={:.4f}{} sharpness={:.2f} dropped={} failures={}",
+        fsr.dlss?"DLSS":"FSR",fsr.dispatched,NativeFsrModeName(fsr.mode),width,height,display_width,display_height,inputs.jitter.pixel_x,inputs.jitter.pixel_y,fsr.index,fsr.phases,
         NativeFsrResetTracker::Describe(reasons),inputs.opaque,plan.motion?"workstream_b":"zero",plan.camera.near_plane,
         plan.camera.far_plane,plan.camera.fov_y,plan.camera.derived?"":" (defaults)",inputs.sharpness,fsr.dropped,fsr.failures);
     for(const auto& message:DrainNativeFsrMessages()) {
       static uint64_t messages=0;
       if(++messages<=32) REXLOG_WARN("FidelityFX: {}",message);
     }
-    NativeTexture output;
-    output.backend=fsr.upscaler.output();
     output.width=display_width; output.height=display_height; output.mip_count=1;
     output.format=DXGI_FORMAT_R16G16B16A16_FLOAT;
     output.content_valid=true;
@@ -403,13 +409,15 @@ std::optional<NativeTexture> DispatchNativeFsrLocked(Bridge& state,uint32_t owne
   } catch(const std::exception& error) {
     fsr.resets.Forget();
     if(++fsr.failures<=8 || !(fsr.failures&(fsr.failures-1)))
-      REXLOG_ERROR("FSR dispatch failed, the plain resolve is used: {} (failures={})",error.what(),fsr.failures);
+      REXLOG_ERROR("{} dispatch failed, the plain resolve is used: {} (failures={})",fsr.dlss?"DLSS":"FSR",error.what(),fsr.failures);
+    ++state.bind_generation;
+    state.recorded={};
     // This frame's scene sits in the render-size corner of the plain
     // resolve; later frames draw at the output size (FSR as native AA).
     if(fsr.scale.active() && !fsr.upscale_disabled) {
       fsr.upscale_disabled=true;
-      REXLOG_ERROR("FSR upscaling ({}) disabled after a failed dispatch: the scene is drawn at the output size {}x{} until the mode changes",
-        NativeFsrModeName(fsr.mode),fsr.scale.display_width,fsr.scale.display_height);
+      REXLOG_ERROR("{} upscaling ({}) disabled after a failed dispatch: the scene is drawn at the output size {}x{} until the mode changes",
+        fsr.dlss?"DLSS":"FSR",NativeFsrModeName(fsr.mode),fsr.scale.display_width,fsr.scale.display_height);
       SetNativeFsrRuntimeError(fsr.runtime_error=std::string("upscaling failed (")+error.what()+"), drawn at full resolution");
     }
     for(const auto& message:DrainNativeFsrMessages()) REXLOG_WARN("FidelityFX: {}",message);
@@ -505,6 +513,7 @@ thread_local constinit std::optional<NativeScenePassCamera> native_scene_draw_ca
 thread_local constinit NativeFsrJitter native_scene_view_jitter;
 thread_local constinit int32_t native_scene_mip_bias_steps=0;
 NativeFsrMode NativeFsrRequestedMode() {
+  if(const auto dlss=NativeDlssRequestedMode();dlss!=NativeFsrMode::Off) return dlss;
   const std::string text=REXCVAR_GET(edf_native_fsr);
   if(const auto mode=ParseNativeFsrMode(text)) return *mode;
   static std::atomic<bool> reported=false;
@@ -519,10 +528,18 @@ bool ArmNativeFsrFrameLocked(Bridge& state,uint32_t renderer,NativeScene& scene,
   auto& fsr=state.fsr;
   if(fsr.frame) { ++fsr.dropped; fsr.frame=false; }
   fsr.opaque=false; fsr.motion={};
-  const auto mode=NativeFsrRequestedMode();
+  const auto dlss=NativeDlssRequestedMode();
+  const auto mode=dlss!=NativeFsrMode::Off?dlss:NativeFsrRequestedMode();
+  if(fsr.dlss!=(dlss!=NativeFsrMode::Off)) {
+    fsr.dlss=dlss!=NativeFsrMode::Off;
+    fsr.resets.Forget();
+    fsr.ngx.Reset();
+    fsr.upscale_disabled=false;
+    fsr.index=0;
+  }
   if(mode==NativeFsrMode::Off) {
     if(fsr.mode!=NativeFsrMode::Off) {
-      REXLOG_INFO("FSR off (dispatched={} dropped={} failures={})",fsr.dispatched,fsr.dropped,fsr.failures);
+      REXLOG_INFO("Temporal resolve off (dispatched={} dropped={} failures={})",fsr.dispatched,fsr.dropped,fsr.failures);
       fsr.resets.Forget();
     }
     fsr.mode=NativeFsrMode::Off;
@@ -530,13 +547,13 @@ bool ArmNativeFsrFrameLocked(Bridge& state,uint32_t renderer,NativeScene& scene,
   }
   if(const auto* excluded=NativeFsrExcludedBy(NativeFsrCurrentExclusions())) {
     static std::atomic<bool> reported=false;
-    if(!reported.exchange(true)) REXLOG_WARN("FSR disabled: {} is set (validation runs compare unjittered frames)",excluded);
+    if(!reported.exchange(true)) REXLOG_WARN("Temporal resolve disabled: {} is set (validation runs compare unjittered frames)",excluded);
     return false;
   }
   if(scene.samples!=1 || !scene.depth.backend_target || !scene.depth.backend_target->texture()) {
     static std::atomic<bool> reported=false;
     if(!reported.exchange(true))
-      REXLOG_WARN("FSR needs a restart: the scene has {} sample(s) and {} depth; edf_native_fsr on at startup makes them 1x and sampled",
+      REXLOG_WARN("Temporal resolve needs a restart: the scene has {} sample(s) and {} depth. Set edf_native_fsr or edf_dlss at startup for 1x sampled depth",
         scene.samples,scene.depth.backend_target && scene.depth.backend_target->texture()?"sampled":"unsampled");
     return false;
   }
@@ -551,10 +568,13 @@ bool ArmNativeFsrFrameLocked(Bridge& state,uint32_t renderer,NativeScene& scene,
     NativeFsrRenderSize{display_width,display_height};
   if(!render.width || !render.height) render={display_width,display_height};
   std::string error;
-  if(!fsr.upscaler.Prepare(*state.scene_backend,render.width,render.height,display_width,display_height,scene.color.format,&error)) {
+  const bool ready=fsr.dlss?
+    fsr.ngx.Prepare(*state.scene_backend,SceneRecorderLocked(state),render.width,render.height,display_width,display_height,&error):
+    fsr.upscaler.Prepare(*state.scene_backend,render.width,render.height,display_width,display_height,scene.color.format,&error);
+  if(!ready) {
     static uint64_t failures=0;
     if(++failures<=4 || !(failures&(failures-1)))
-      REXLOG_WARN("FSR unavailable: {}; the scene is drawn at the output size {}x{} without FSR (count={})",error,
+      REXLOG_WARN("{} unavailable: {}. Drawing at the output size {}x{} (count={})",fsr.dlss?"DLSS":"FSR",error,
         display_width,display_height,failures);
     for(const auto& message:DrainNativeFsrMessages()) REXLOG_WARN("FidelityFX: {}",message);
     if(fsr.runtime_error!=error) SetNativeFsrRuntimeError(fsr.runtime_error=error);
@@ -562,16 +582,17 @@ bool ArmNativeFsrFrameLocked(Bridge& state,uint32_t renderer,NativeScene& scene,
   }
   if(!fsr.runtime_error.empty() && !fsr.upscale_disabled) SetNativeFsrRuntimeError(fsr.runtime_error={});
   const auto width=render.width,height=render.height;
-  if(fsr.upscaler.recreated())
+  if(!fsr.dlss && fsr.upscaler.recreated())
     REXLOG_INFO("FSR context: mode={} render={}x{} display={}x{} (ratio {:.2f}) provider={} flags=HDR|DEPTH_INVERTED|AUTO_EXPOSURE jitter_phases={} ({}) mip_bias={:.3f} gpu_memory={:.1f}MB contexts={} retired={}",
       NativeFsrModeName(mode),width,height,display_width,display_height,double(display_width)/double(width),
       fsr.upscaler.provider().empty()?"?":fsr.upscaler.provider(),fsr.upscaler.JitterPhaseCount(),
       fsr.upscaler.jitter_from_ffx()?"ffx":"local",NativeFsrMipBiasSteps(width,display_width)/32.0,
       double(fsr.upscaler.stats().context_bytes)/1048576.0,fsr.upscaler.stats().contexts,fsr.upscaler.stats().retired);
-  const auto phases=(std::max)(1,fsr.upscaler.JitterPhaseCount());
+  const auto phases=fsr.phases=(std::max)(1,fsr.dlss?NativeFsrJitterPhaseCount(width,display_width):fsr.upscaler.JitterPhaseCount());
   fsr.index%=phases;
   // Render pixels: the projection maps onto the render-size viewport.
-  fsr.jitter=MakeNativeFsrJitter(fsr.upscaler.JitterOffset(fsr.index),width,height);
+  const auto offset=fsr.dlss?NativeFsrJitterOffset(fsr.index,phases):fsr.upscaler.JitterOffset(fsr.index);
+  fsr.jitter=MakeNativeFsrJitter(offset,width,height);
   fsr.index=(fsr.index+1)%phases;
   fsr.scale={width,height,display_width,display_height};
   fsr.mode=mode; fsr.frame=true; fsr.owner=renderer; fsr.helper_frame=helper_frame;

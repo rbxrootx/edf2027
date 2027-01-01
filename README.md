@@ -1,4 +1,6 @@
-# EDF2027: EDF 3 recompilation from the 360 version (v0.3.0-beta)
+# EDF2027 for Windows
+
+**City Studio and online co-op branch** · [Start here](docs/city-studio-online.md) · [Play together](docs/lan-coop.md) · [Inspect local EDF 4.1 files](docs/local-content.md)
 
 ![The in-game console types "spawn ant 1000 80" and a thousand giant ants pour down the Mission 1 street](docs/media/horde-1000-ants.gif)
 
@@ -35,9 +37,13 @@ should work too.
   load multiple asset replacement mods. Includes a
   [City Ambush demo](docs/city-demo.md) and an in-game menu
   ([docs/map-modding.md](docs/map-modding.md)).
-- **LAN co-op prototype:** the mod loader can host a session with remote player 2
-  controller input, host-window video, and game audio streaming. The rebuilt game passed a local Mission 1 network-input
-  smoke test ([docs/lan-coop.md](docs/lan-coop.md)).
+- **[Online and LAN co-op](docs/lan-coop.md)** with a game on each PC,
+  separate cameras and an optional relay. Host and guest must use matching builds.
+- **[Class and equipment menus](docs/native-menu-validation.md)**, Wing Diver
+  flight and [read-only weapon data](docs/local-content.md) from an optional
+  local EDF 4.1 installation. The visible soldier uses the EDF 2017 model.
+- **[Box3D debris](docs/box3d.md)**, optional ray-traced sunlight on DXR 1.1
+  devices and optional DLAA or DLSS Quality in builds with the NVIDIA SDK.
 - **Low input latency:** median input-to-photon 18 ms instead of 42 ms.
 - **AMD FSR 3.1** anti-aliasing, **any resolution and aspect ratio** (21:9 and
   32:9 Hor+, HUD kept in 16:9).

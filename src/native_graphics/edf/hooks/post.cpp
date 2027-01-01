@@ -652,6 +652,7 @@ class BridgePostSink final:public NativePostSink {
         target->sampled.width,target->sampled.height,draw.width,draw.height));
     // Constants by name: a name the native compiler optimized out is skipped.
     for(const auto& constant:draw.constants) ps.SetGuestFloatRegisters(constant.name,GuestFloatBytes(constant.values));
+    if (draw.output) SetSceneRemaster(ps);
     // Textures and samplers by name. Each sampler is the device state the
     // guest's activation leaves in the record's slot (ResolveNativePostSamplers),
     // decoded as the guest route decodes it, never read back from the shared

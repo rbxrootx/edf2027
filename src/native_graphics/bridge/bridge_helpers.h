@@ -14,6 +14,7 @@
 #include "../native_full_frame_models.h"
 #include "../native_model_pass.h"
 #include <rex/memory.h>
+#include <rex/cvar.h>
 #include <rex/system/kernel_state.h>
 #include <windows.h>
 #include <bit>
@@ -25,6 +26,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+REXCVAR_DECLARE(bool, edf_remaster);
 
 namespace edf::native {
 // Only consume ranges the guest mapped and made readable. The source loader
@@ -246,7 +249,17 @@ inline const NativeScenePassCamera& NativeSceneDrawCamera() {
 // the view's mip bias when upscaling (NativeFilteringWithMipBias). Not the HUD,
 // UI or post: those read the cvar themselves.
 inline int NativeSceneMaterialFiltering() {
-  return NativeFilteringWithMipBias(REXCVAR_GET(edf_native_anisotropic_filtering),native_scene_mip_bias_steps);
+  const int value = REXCVAR_GET(edf_native_anisotropic_filtering);
+  return NativeFilteringWithMipBias(value == -1 && REXCVAR_GET(edf_remaster) ? 5 : value,
+                                    native_scene_mip_bias_steps);
+}
+inline void SetSceneRemaster(ShaderBindings& pixel) {
+  if (pixel.GuestFloatRegisterBytes("edf_Remaster") == 0) return;
+  const float active = REXCVAR_GET(edf_remaster) ? 1.f : 0.f;
+  pixel.SetConstant("edf_Remaster", {reinterpret_cast<const uint8_t*>(&active), sizeof(active)});
+  static std::atomic<int> last{-1};
+  if (last.exchange(int(active)) != int(active))
+    REXLOG_INFO("EDF scene processing: {}", active ? "remastered" : "original");
 }
 bool ArmNativeFsrFrameLocked(Bridge& state,uint32_t renderer,NativeScene& scene,uint64_t helper_frame);
 void DisarmNativeFsrLocked(Bridge& state);

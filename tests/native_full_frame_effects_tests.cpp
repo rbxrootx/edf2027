@@ -1,4 +1,5 @@
 #include "native_graphics/native_full_frame_effects.h"
+#include "native_graphics/native_transparent_plan.h"
 #include "native_graphics/native_frame_motion.h"
 #include "native_graphics/native_transparent_items.h"
 #include <algorithm>
@@ -1056,10 +1057,51 @@ void TestEye() {
   Require(std::bit_cast<std::array<uint32_t,3>>(ReadNativeEffectInputs(m,words).eye)==std::bit_cast<std::array<uint32_t,3>>(before),
           "inputs read the pool's eye");
 }
+void TestParticlePlan() {
+  const auto quad=[](float marker) {
+    NativeEffectDraw d;
+    NativeParticleVertex vertex;
+    vertex.angle=marker;
+    d.particle_vertices.resize(4,vertex);
+    return d;
+  };
+  std::vector<NativeEffectItem> effects(8);
+  for(size_t i=0;i<effects.size();++i) {
+    effects[i].key=500;
+    effects[i].order=unsigned(2*i);
+    effects[i].draws.push_back(quad(float(i)));
+  }
+  effects[0].key=255;  // the guest skips this key
+  effects[4].draws.front().texture=1;
+  effects[5].draws.front().blend=123;
+  effects[6].draws.front().kind=NativeEffectDraw::Kind::RibbonStrip;
+  effects[6].draws.front().ribbon_vertices.resize(4);
+  std::swap(effects[1],effects[2]);  // sort by filing order before merging
+  std::vector<NativeTransparentEntry> plan{{500,5,2}};
+  AppendNativeTransparentEffects(plan,effects);
+  Require(PrepareNativeTransparentPlan(plan,false)==0 && plan.size()==8,"reference path merged particles");
+  Require(PrepareNativeTransparentPlan(plan,true)==1 && plan.size()==7,"joined across model or state change");
+  const auto& first=plan[0].effect->draws.front();
+  Require(first.vertex_count()==8 && first.particle_vertices[0].angle==1 &&
+          first.particle_vertices[4].angle==2 && plan[0].merged==1,"changed particle order");
+  Require(!plan[1].effect && plan[1].model==2,"lost intervening model batch");
+  auto bytes=EncodeNativeEffectVertices(quad(1),0,4);
+  const auto rest=EncodeNativeEffectVertices(quad(2),0,4);
+  bytes.insert(bytes.end(),rest.begin(),rest.end());
+  Require(EncodeNativeEffectVertices(first,0,8)==bytes,"particle merge changed encoded vertices");
+  std::vector<NativeEffectItem> limit(2);
+  for(auto& item:limit) { item.key=850; item.draws.push_back(quad(1)); }
+  limit[0].draws.front().particle_vertices.resize(4*kNativeParticleRecordsPerCall);
+  plan.clear();
+  AppendNativeTransparentEffects(plan,limit);
+  Require(PrepareNativeTransparentPlan(plan,true)==0,"combined across particle call limit");
+}
+
 int main() {
   try {
     TestEye();
     TestSharedActivation();
+    TestParticlePlan();
     TestExpansion();
     TestBuilders();
     TestTechniqueMaterial();

@@ -19,8 +19,10 @@
 // clock "clock game" input scripts use (ticks since the pad's first poll).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -35,6 +37,23 @@
 #include "console_logic.h"
 
 struct PPCContext;
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+namespace edf::net {
+struct InputCommand;
+struct MapDamage;
+struct PilotState;
+struct PlayerState;
+struct WorldSnapshot;
+struct ActorSnapshot;
+struct ActorState;
+struct ActorSpawnRequest;
+struct ActorDamageRequest;
+struct MissionActorIdentitySnapshot;
+struct MissionActorStateSnapshot;
+struct MissionActorRemovalSnapshot;
+struct MissionActorDamageRequest;
+}
+#endif
 
 namespace edf::console {
 
@@ -182,10 +201,95 @@ using EngineTick = std::function<void(EngineFrame&)>;
 void AddEngineTick(EngineTick tick);
 // console_game.cpp: registers the game commands and reports whether a mission is running.
 void RegisterGameCommands(Registry& registry);
+// True while EDF's mission world is loaded, including the interval where the
+// primary soldier is dead but another local co-op seat can still be active.
+bool MissionWorldActive(EngineFrame& frame);
+// Deployment only. Validates two zero-based local catalog IDs and leaves the profile untouched.
+bool EquipNativeWeapons(PPCContext& ctx, uint8_t* base, uint32_t player,
+                        std::array<uint16_t, 2> ids);
 bool GameInMission(EngineFrame& frame);
 bool GamePlayerNear(EngineFrame& frame, float x, float z, float radius);
 int GameEnemyCount(EngineFrame& frame);
 // Most recently loaded Mission/M### folder, observed at the retail file-open wrapper.
 int CurrentMissionId();
+
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+struct TrustedGuestPose {
+  bool available = false;
+  int32_t x_cm = 0;
+  int32_t y_cm = 0;
+  int32_t z_cm = 0;
+  int16_t yaw_mrad = 0;
+  bool health_valid = false;
+  bool alive = false;
+  uint16_t health = 0;
+  uint16_t max_health = 0;
+};
+struct TrustedGuestPositionReset {
+  uint16_t player_id = 0;
+  uint32_t reset_id = 0;
+  int32_t x_cm = 0;
+  int32_t y_cm = 0;
+  int32_t z_cm = 0;
+  int16_t yaw_mrad = 0;
+};
+struct TrustedGuestPositionResetAck {
+  uint16_t player_id = 0;
+  uint32_t reset_id = 0;
+};
+// Establish the local and authoritative generations before console spawn jobs.
+void UpdateOnlineSpawns(EngineFrame& frame, bool hosting, bool following,
+                        uint64_t local_generation, uint64_t host_generation, uint64_t session);
+// Match host damage to validated local map objects only at a simulation boundary.
+size_t ApplyMapDamage(EngineFrame& frame, const std::vector<edf::net::MapDamage>& items);
+// Creates and validates EDF's native second player object for F5's remote seat.
+// Returns true only while a port-owned seat is available to receive network input.
+bool SyncLocalHostGuestSeat(EngineFrame& frame, bool remote_active,
+                            uint16_t remote_player_id, uint64_t connection_generation,
+                            std::array<uint16_t, 2> ranger_slots);
+std::array<uint16_t, 2> LocalRangerSlots(EngineFrame& frame);
+TrustedGuestPose SampleGuestPlayerPose(EngineFrame& frame, uint32_t player_index);
+// Called only at the game step boundary. No guest pointers cross into ENet.
+edf::net::PilotState SamplePilot(EngineFrame& frame, uint32_t seat, bool wing,
+                                const edf::net::InputCommand& command);
+void UpdateRemotePilot(EngineFrame& frame, const edf::net::InputCommand& command,
+                       const edf::net::PlayerState* mirror, uint32_t mirror_tick);
+void MultiplayerEngineTick(EngineFrame& frame, bool connected, uint16_t local_player_id,
+                           bool server_authoritative_movement,
+                           edf::net::InputCommand& input, const edf::net::WorldSnapshot* snapshot,
+                           const edf::net::ActorSnapshot* actor_snapshot,
+                           TrustedGuestPose* trusted_guest_pose = nullptr,
+                           uint16_t host_guest_player_id = 0,
+                           const TrustedGuestPositionReset* host_guest_reset = nullptr,
+                           TrustedGuestPositionResetAck* host_guest_reset_ack = nullptr);
+// Diagnostic only: compare host ant samples with local mission ants without
+// creating, removing, or mutating guest objects.
+void TraceMissionActorShadowMatches(EngineFrame& frame, const edf::net::ActorSnapshot* snapshot);
+// Online spawn-key correlation is observational only. Local trace generations
+// are process-local and are never treated as shared mission identity.
+void TraceMissionActorIdentityMatches(
+    EngineFrame& frame, const edf::net::MissionActorIdentitySnapshot* snapshot);
+// Experimental: reconcile only exact, unique local mission-ant identities.
+void ReconcileMissionActorStates(
+    EngineFrame& frame, const edf::net::MissionActorStateSnapshot* snapshot,
+    bool host_owns_mission_simulation = false);
+// Applies only host-reported removals to exact, unique local mission-ant keys.
+void ReconcileMissionActorRemovals(
+    EngineFrame& frame, const edf::net::MissionActorRemovalSnapshot* snapshot);
+// Samples and damages exact mission ants on the game thread for an in-process
+// local server. The server worker only exchanges copied ActorState records and
+// spawn-key damage requests with these functions.
+std::vector<edf::net::ActorState> SampleHostMissionActors(EngineFrame& frame);
+size_t ApplyHostMissionActorDamage(
+    EngineFrame& frame, const std::vector<edf::net::MissionActorDamageRequest>& requests);
+// Creates Luau server-owned actors and applies their damage on the game thread.
+// Spawn requests contain only copied coordinates and IDs; guest pointers stay local.
+std::vector<uint32_t> UpdateHostServerActors(
+    EngineFrame& frame, const std::vector<edf::net::ActorSpawnRequest>& spawns,
+    std::vector<edf::net::ActorState>& actors_out);
+size_t ApplyHostServerActorDamage(
+    EngineFrame& frame, const std::vector<edf::net::ActorDamageRequest>& requests);
+void ClearHostServerActors(EngineFrame& frame);
+#endif
 
 }  // namespace edf::console

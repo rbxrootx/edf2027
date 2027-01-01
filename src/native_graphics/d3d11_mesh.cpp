@@ -590,7 +590,7 @@ std::vector<std::array<float,4>> NativeIndexedMesh::CaptureClipPositions(
 void NativeMeshCache::Clear() {
   last_entry_=nullptr;
   recent_={};
-  entries_.clear(); transient_.reset(); index_resources_.clear(); vertex_resources_.clear(); bytes_=0;
+  entries_.clear(); recency_.clear(); transient_.reset(); index_resources_.clear(); vertex_resources_.clear(); bytes_=0;
 }
 void NativeMeshCache::Invalidate(uint32_t resource) {
   last_entry_=nullptr;
@@ -600,7 +600,7 @@ void NativeMeshCache::Invalidate(uint32_t resource) {
   for (auto it=entries_.begin();it!=entries_.end();) {
     // The final key field is a shader variant, not a resource handle.
     if (std::find(it->first.begin(),it->first.begin()+4,resource)!=it->first.begin()+4) {
-      bytes_-=it->second.bytes; it=entries_.erase(it);
+      it=Erase(it);
     } else ++it;
   }
   transient_.reset();
@@ -620,7 +620,7 @@ NativeIndexedMesh* NativeMeshCache::TryAcquireOwned(NativeRenderBackend& backend
   // a guest address or a content hash. Source observation and draw bounds are
   // still checked by the caller, and normal invalidation clears last_entry_.
   transient_.reset();
-  entry->used=++tick_;
+  Touch(*entry);
   ++hits_; ++owned_hits_; ++spend_.calls;
   ++source_checks_.index_identity_hits; ++source_checks_.vertex_identity_hits;
   if(timings_enabled_) spend_.lookup_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -657,7 +657,6 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
   ++spend_.calls;
   if (backend_!=&backend) { Clear(); backend_=&backend; }
   transient_.reset();
-  ++tick_;
   const auto after_prologue=clock_now();
   spend_.prologue_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
     after_prologue-spend_start).count());
@@ -718,7 +717,7 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
       // nothing to compare against and nothing to rewrite. The bytes it was
       // built from only fixed its declaration and vertex count.
       if(last_entry_!=&e) Remember(key,e);
-      e.used=tick_; ++hits_; charge_lookup(); return *e.mesh;
+      Touch(e); ++hits_; charge_lookup(); return *e.mesh;
     }
     if (indices_match) {
       bool vertices_match=e.mesh->VertexStorage()->OwnsSource(vertices);
@@ -730,7 +729,7 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
       }
       if(vertices_match) {
         if(last_entry_!=&e) Remember(key,e);
-        e.used=tick_; ++hits_; charge_lookup(); return *e.mesh;
+        Touch(e); ++hits_; charge_lookup(); return *e.mesh;
       }
       ++vertex_mismatches_;
       last_vertex_mismatch_=key;
@@ -750,8 +749,8 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
             Microsoft::WRL::ComPtr<ID3D11DeviceContext> context; update_device->GetImmediateContext(&context);
             e.mesh->UpdateVertices(*context.Get(),vertices);
           }
-          e.used=tick_; ++updates_; return *e.mesh;
-        } catch(...) { bytes_-=e.bytes; entries_.erase(found); throw; }
+          Touch(e); ++updates_; return *e.mesh;
+        } catch(...) { Erase(found); throw; }
       }
     }
     // Invalidate before construction: malformed updates cannot revive old data.
@@ -759,7 +758,7 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
     if(!vertex_storage) vertex_storage=e.mesh->VertexStorage();
     ForgetLookup(key);
     if(found==entries_.end()) found=entries_.find(key);
-    bytes_-=e.bytes; entries_.erase(found);
+    Erase(found);
   }
   charge_lookup();
   const auto tail_start=clock_now();
@@ -774,8 +773,13 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
   } tail_charge{timings_enabled_?&spend_:nullptr,tail_start};
   // Only live meshes own these generations. Pruning weak entries keeps resource
   // address churn bounded independently of mesh eviction and transient uploads.
-  std::erase_if(index_resources_,[](const auto& item) { return item.second.expired(); });
-  std::erase_if(vertex_resources_,[](const auto& item) { return item.second.expired(); });
+  // lock() below already rejects expired entries. Amortize housekeeping
+  // across misses instead of scanning both maps once per fragment. At most
+  // 127 newly stale entries per map accumulate between sweeps due to churn.
+  if((builds_&127)==0) {
+    std::erase_if(index_resources_,[](const auto& item) { return item.second.expired(); });
+    std::erase_if(vertex_resources_,[](const auto& item) { return item.second.expired(); });
+  }
   if(!dynamic_vertices_ && !vertex_storage) {
     if(const auto resource=vertex_resources_.find(key[0]);resource!=vertex_resources_.end())
       vertex_storage=resource->second.lock();
@@ -807,14 +811,14 @@ NativeIndexedMesh& NativeMeshCache::Acquire(NativeRenderBackend& backend,const N
   while (!entries_.empty() && (entries_.size()>=entry_limit_ || bytes_>budget_-size)) {
     if(entries_.size()>=entry_limit_) ++entry_evictions_;
     else ++budget_evictions_;
-    const auto oldest=std::min_element(entries_.begin(),entries_.end(),
-      [](const auto& a,const auto& b) { return a.second.used<b.second.used; });
-    ForgetLookup(oldest->first);
-    bytes_-=oldest->second.bytes; entries_.erase(oldest);
+    Erase(entries_.find(recency_.back()));
   }
   Entry entry{shader.bytecode,owned_declaration?std::vector<uint8_t>{}:std::vector<uint8_t>{declaration.begin(),declaration.end()},
-    stride,index_bytes,std::move(mesh),size,tick_,std::move(owned_declaration),std::move(owned_indices)};
+    stride,index_bytes,std::move(mesh),size,{},std::move(owned_declaration),std::move(owned_indices)};
   auto inserted=entries_.emplace(key,std::move(entry)).first;
+  try { recency_.push_front(key); }
+  catch(...) { entries_.erase(inserted); throw; }
+  inserted->second.recency=recency_.begin();
   bytes_+=size;
   Remember(key,inserted->second);
   return *inserted->second.mesh;

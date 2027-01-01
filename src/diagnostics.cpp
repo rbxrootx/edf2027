@@ -263,6 +263,9 @@ void OpenFolderSelecting(const wchar_t* path) {
 // The box: out of a borderless-fullscreen window's way (asynchronously, so a UI thread that
 // is blocked cannot hang the crash path), topmost, with an offer to open the folder.
 void ShowReportBox(const wchar_t* title, const wchar_t* text, const wchar_t* select) {
+  // Automated game tests still write the ordinary crash dump and log.
+  wchar_t automated[2]{};
+  if (GetEnvironmentVariableW(L"EDF_AUTOMATED_TEST", automated, 2) == 1 && automated[0] == L'1') return;
   if (HWND window = FindGameWindow()) ShowWindowAsync(window, SW_MINIMIZE);
   const UINT buttons = select && select[0] ? MB_YESNO : MB_OK;
   const int choice = MessageBoxW(nullptr, text, title, buttons | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST | MB_TASKMODAL);

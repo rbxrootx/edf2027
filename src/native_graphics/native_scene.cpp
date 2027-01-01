@@ -1,4 +1,5 @@
 #include "native_scene.h"
+#include "native_shadow_geometry.h"
 #include "native_camera_history.h"
 #include <algorithm>
 #include <cmath>
@@ -258,6 +259,10 @@ void NativeSceneRenderer::Record(NativeRenderBackend& backend,size_t count,const
     if(material.instance_world_) while(end<count && end-first<256 &&
       geometry_of(end)==geometry && material_of(end)==material_pointer) ++end;
     const bool instanced=end-first>1;
+    if(auto* casters=native_shadow_casters; casters && material.instance_world_) {
+      for(size_t i=first;i<end && casters->size()<16384;++i)
+        casters->push_back({geometry,world_of(i)});
+    }
     recorder.SetPipeline(instanced?*material.pipeline_->world_instanced:*material.pipeline_);
     if(material.blend_factor_) recorder.SetBlendFactor(*material.blend_factor_);
     for(const auto& texture:material.textures_) recorder.SetTexture(NativeBackendStage::Pixel,texture.slot,texture.texture.get());

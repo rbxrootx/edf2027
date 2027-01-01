@@ -1057,7 +1057,7 @@ class D3D12Backend final : public NativeRenderBackend, public NativeD3D12RawAcce
     TrackedResource tracked(gpu_);
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT,D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                                      D3D12_MEMORY_POOL_UNKNOWN,0,0};
-    if(desc.sampled && desc.samples>1)
+    if(desc.sampled && desc.samples>1 && !desc.depth)
       throw std::runtime_error("a multisampled target cannot be sampled directly; resolve it into a texture");
     if(desc.unordered_access && (desc.depth || desc.samples>1))
       throw std::runtime_error("only a single-sampled colour target can be written by compute");
@@ -1111,8 +1111,8 @@ class D3D12Backend final : public NativeRenderBackend, public NativeD3D12RawAcce
       D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
       srv.Format=sampled_depth?static_cast<DXGI_FORMAT>(view_formats.shader):description.Format;
       srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
-      srv.Texture2D.MipLevels=1;
+      srv.ViewDimension=multisampled?D3D12_SRV_DIMENSION_TEXTURE2DMS:D3D12_SRV_DIMENSION_TEXTURE2D;
+      if(!multisampled) srv.Texture2D.MipLevels=1;
       gpu_.device()->CreateShaderResourceView(shared->resource.Get(),&srv,srv_handle);
       // The same shared state, so a draw that samples this and a draw that
       // writes it transition one resource, in order.
@@ -1737,6 +1737,17 @@ class D3D12Backend final : public NativeRenderBackend, public NativeD3D12RawAcce
     }
     struct Pass final : NativeD3D12RawPass {
       D3D12Backend* backend; D3D12Recorder* recorder;
+      NativeD3D12Device& gpu() const override { return backend->gpu_; }
+      D3D12_GPU_VIRTUAL_ADDRESS ReadGeometry(NativeBackendBuffer& buffer) override {
+        auto& source=dynamic_cast<D3D12Buffer&>(buffer);
+        recorder->Transition(source.tracked(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        return source.address();
+      }
+      D3D12_CPU_DESCRIPTOR_HANDLE ColorView(NativeBackendRenderTarget& target) override {
+        auto& color=dynamic_cast<D3D12RenderTarget&>(target);
+        if(color.depth()) throw std::runtime_error("a colour view cannot name a depth target");
+        return color.view();
+      }
       ID3D12Device* device() const override { return backend->gpu_.device(); }
       ID3D12GraphicsCommandList* commands() const override { return &recorder->RawCommands(); }
       ID3D12CommandQueue* queue() const override { return backend->gpu_.queue(); }

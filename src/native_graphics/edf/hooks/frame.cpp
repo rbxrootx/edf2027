@@ -5,10 +5,14 @@
 #define NOMINMAX
 #endif
 #include "../../bridge/bridge_shared.h"
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+#include "../../../operations_screen.h"
+#endif
 #include "../../guest_shader_bridge.h"
 #include "../../native_renderer_preset.h"
 #include "../../../scripted_input_logic.h"
 #include "../../../frame_stats.h"
+#include "../../../frame_limiter.h"
 #include "../../../pause_menu.h"
 #include "../../../input_latency.h"
 #include "../../native_frame_flight.h"
@@ -39,6 +43,7 @@
 #include "../../native_profile_result.h"
 #include "../../native_capture_policy.h"
 #include "../../native_fsr.h"
+#include "../../native_dxr.h"
 #include "../../native_ffx.h"
 #include "../../native_d3d12_raw.h"
 #include "../../d3d11_texture.h"
@@ -78,6 +83,16 @@
 #include <vector>
 
 namespace {
+// The simulation and swap have independent clocks. Translate the remaining
+// duration to the frame limiter's timer without assuming a shared epoch.
+void WaitForNativeTick(std::chrono::steady_clock::time_point deadline) {
+  thread_local edf::PreciseSleeper sleeper(100000);
+  const auto now=std::chrono::steady_clock::now();
+  if(deadline>now) {
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-now).count();
+    sleeper.WaitUntil(edf::PacerClock::NowNs()+ns);
+  }
+}
 // The frame transition hook calls this on the engine thread: it tags the
 // thread for LoadTraceScope and keeps a handle for its CPU time.
 void LoadTraceMarkEngineThread() {
@@ -189,12 +204,12 @@ bool NativeFsrSceneAtStartup() {
     const auto mode=NativeFsrRequestedMode();
     if(mode==NativeFsrMode::Off) return false;
     if(const auto* excluded=NativeFsrExcludedBy(NativeFsrCurrentExclusions())) {
-      REXLOG_WARN("FSR requested (edf_native_fsr={}) but {} is set: FSR stays off and the scene targets are not changed",
+      REXLOG_WARN("Temporal AA requested ({}) but {} is set: temporal AA stays off and the scene targets are not changed",
         NativeFsrModeName(mode),excluded);
       return false;
     }
-    REXLOG_INFO("FSR requested at startup (edf_native_fsr={}): scene MSAA forced to 1x (edf_native_msaa={} not used) and the "
-      "scene depth made sampled (edf_native_scene_depth_srv); both hold until restart",NativeFsrModeName(mode),REXCVAR_GET(edf_native_msaa));
+    REXLOG_INFO("{} requested at startup ({}): scene MSAA forced to 1x (edf_native_msaa={} not used) and the "
+      "scene depth made sampled (edf_native_scene_depth_srv); both hold until restart",NativeDlssRequestedMode()!=NativeFsrMode::Off?"DLSS":"FSR",NativeFsrModeName(mode),REXCVAR_GET(edf_native_msaa));
     return true;
   }();
   return on;
@@ -1338,6 +1353,9 @@ void LogNativeFirstUse() {
 }
 }
 REX_EXTERN(edf_native_swap_wait) {
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+  edf::front::RetailEndFrame(base);
+#endif
   using namespace edf::native;
   LogNativeFirstUse();
   const bool frame_times=REXCVAR_GET(edf_native_frame_times);
@@ -1434,9 +1452,12 @@ REX_EXTERN(edf_native_swap_wait) {
   reader.StoreWord(reader.Add(device,15136),pacing.callbacks);
   const auto pacing_deadline=now+std::chrono::seconds(1);
   while(!released) {
+    const auto refresh_deadline=now+timing.clock.Until(now,timing.sampled+pacing.pending);
     lock.unlock();
-    const auto sleep_start=audit_pacing?NativePacingClock::Clock::now():NativePacingClock::Clock::time_point{};
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto sleep_start=NativePacingClock::Clock::now();
+    // One high-resolution wait to the same 60 Hz grid. Release the bridge
+    // lock before sleeping, as the streaming thread needs it during loads.
+    WaitForNativeTick(refresh_deadline);
     const auto sleep_end=audit_pacing?NativePacingClock::Clock::now():NativePacingClock::Clock::time_point{};
     lock.lock();
     now=NativePacingClock::Clock::now();
@@ -1615,7 +1636,7 @@ REX_HOOK_RAW(sub_821BEAB0) {
     !unlocked && edf::native::NativePacingPending(steps));
   const auto wait_began=sampled_at;
   while(!deterministic && !unlocked && edf::native::NativePacingPending(steps)) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    WaitForNativeTick(sampled_at+state.clock.Until(sampled_at,previous+divisor));
     sampled_at=edf::native::NativePacingClock::Clock::now();
     current=state.clock.Sample(sampled_at);
     steps=edf::native::NativePacingSteps(current,previous,divisor);
@@ -1782,20 +1803,23 @@ REX_HOOK_RAW(sub_8219C7A8) {
       const auto width=reader.Word(reader.Add(owner,84)),height=reader.Word(reader.Add(owner,88));
       const auto color_surface=reader.Word(reader.Add(reader.Word(reader.Add(owner,8)),12168));
       const auto& creation=state.surface_creations.at(color_surface);
-      // Pin the choice for this renderer lifetime, including later scene recreation.
-      // FSR on at startup (NativeFsrSceneAtStartup) and the motion vectors
-      // both take the scene to 1x.
-      static const bool fsr_scene=edf::native::NativeFsrSceneAtStartup();
-      static const int32_t sample_override=fsr_scene || REXCVAR_GET(edf_native_motion_vectors)?1:REXCVAR_GET(edf_native_msaa);
+      // Enabling DLSS from the front end takes effect on the next scene
+      // allocation. Keep the single-sample targets for this session so
+      // switching providers never invalidates a live frame's attachments.
+      static bool fsr_scene=edf::native::NativeFsrSceneAtStartup();
+      if (!fsr_scene && edf::native::NativeDlssRequestedMode()!=edf::native::NativeFsrMode::Off &&
+          !edf::native::NativeFsrExcludedBy(edf::native::NativeFsrCurrentExclusions())) fsr_scene=true;
+      const int32_t sample_override=fsr_scene || REXCVAR_GET(edf_native_motion_vectors)?1:REXCVAR_GET(edf_native_msaa);
       const uint32_t samples=edf::native::NativeSceneSamples(creation.msaa,sample_override);
       auto found=state.scenes.find(owner);
-      if (found==state.scenes.end() || found->second.color.sampled.width!=width || found->second.color.sampled.height!=height || found->second.samples!=samples) {
+      if (found==state.scenes.end() || found->second.color.sampled.width!=width || found->second.color.sampled.height!=height || found->second.samples!=samples ||
+          (fsr_scene && (!found->second.depth.backend_target || !found->second.depth.backend_target->texture()))) {
         // Reversed-Z: the scene clears depth to 0, so that is its declared
-        // optimized clear. The SRV is opt-in and single-sampled only.
+        // optimized clear. DXR can read both MSAA and single-sampled depth.
         // Motion vectors and FSR read the depth through its SRV, which is
         // single-sampled only: with either on, the scene is 1x and its depth sampled.
         static const bool motion_vectors=REXCVAR_GET(edf_native_motion_vectors);
-        static const bool depth_srv=REXCVAR_GET(edf_native_scene_depth_srv) || motion_vectors || fsr_scene;
+        const bool depth_srv=REXCVAR_GET(edf_native_scene_depth_srv) || motion_vectors || fsr_scene;
         // FidelityFX availability, once, on the scene device (FSR runs there).
         static const bool ffx_logged=[&] {
           auto* raw=edf::native::EnsureSceneBackendLocked(state).D3D12Raw();
@@ -1805,10 +1829,11 @@ REX_HOOK_RAW(sub_8219C7A8) {
           return true;
         }();
         (void)ffx_logged;
+        const bool ray_depth=edf::native::CheckNativeRayLighting(edf::native::EnsureSceneBackendLocked(state));
         edf::native::NativeScene scene{
           edf::native::CreateNativeRenderTarget(edf::native::EnsureSceneBackendLocked(state),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,samples),
           edf::native::CreateNativeDepthTarget(edf::native::EnsureSceneBackendLocked(state),width,height,DXGI_FORMAT_D32_FLOAT_S8X24_UINT,samples,
-            0.0f,depth_srv)};
+            0.0f,depth_srv,ray_depth)};
         scene.samples=samples;
         found=state.scenes.insert_or_assign(owner,std::move(scene)).first;
         REXLOG_INFO("Native full scene allocated: owner={:#x}, {}x{}, samples={}, guest_surface={:#x}",owner,width,height,samples,color_surface);
@@ -1939,8 +1964,20 @@ REX_HOOK_RAW(sub_8219C930) {
 }
 // End-frame can finish the tiled pass directly without the C930 intermediate
 // resolve. Close that native scope too, before any following UI/frame work.
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+// Some tutorial loading phases use only the general end-frame presenter.
+// The frontend checks the active scene before showing the strip.
+REX_EXTERN(__imp__sub_8216E010);
+REX_HOOK_RAW(sub_8216E010) {
+  edf::front::RetailLoading(base);
+  __imp__sub_8216E010(ctx,base);
+}
+#endif
 REX_EXTERN(__imp__sub_8219C840);
 REX_HOOK_RAW(sub_8219C840) {
+#if defined(EDF2027_BUILD_MULTIPLAYER)
+  edf::front::RetailLoading(base);
+#endif
   if (EDF_NATIVE_FLAG(shader_bridge)) {
     auto& state=edf::native::State();
     std::lock_guard submission(state.submissions);

@@ -11,6 +11,7 @@
 #include "native_graphics/utility_layout.h"
 #include "native_graphics/triangle_strip.h"
 #include "native_graphics/immediate_mesh_key.h"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <iostream>
@@ -1146,6 +1147,31 @@ Varying VS(float3 position:POSITION0,float2 uv:TEXCOORD0,float3 tangent:TANGENT0
     Require(entry_bounded.builds()==3 && entry_bounded.hits()==2 && entry_bounded.entries()==2 &&
       entry_bounded.entry_evictions()==1 && entry_bounded.budget_evictions()==0,
       "mesh entry cap preserves recently used entry");
+    // Interleave invalidation, replacement and eviction across several
+    // weak-resource sweep periods, including collisions in the recent slots.
+    {
+      NativeMeshCache churn(payload_bytes*31,17);
+      std::vector<uint32_t> order;
+      uint32_t seed=372;
+      for(unsigned step=0;step<640;++step) {
+        seed=seed*1664525u+1013904223u;
+        auto key=cache_key;
+        key[0]=1000+((seed>>16)%37);
+        if(step%211==0) { churn.Clear(); order.clear(); }
+        if(step%7==0) {
+          const auto remove=1000+((seed>>8)%37);
+          churn.Invalidate(remove);
+          std::erase(order,remove);
+        }
+        const auto before=churn.builds();
+        const auto hit=std::erase(order,key[0])!=0;
+        churn.Acquire(*backend,mesh_vs,key,declaration,40,mesh_vertices,indices16,2);
+        order.insert(order.begin(),key[0]);
+        if(order.size()>17) order.pop_back();
+        Require(churn.builds()==before+!hit && churn.entries()==order.size() &&
+          churn.bytes()==order.size()*payload_bytes,"mesh cache lost LRU order or byte accounting");
+      }
+    }
     NativeMeshCache more_entries(payload_bytes*300);
     for(uint32_t i=0;i<257;++i) {
       auto key=cache_key; key[0]=1000+i;

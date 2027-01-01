@@ -35,8 +35,15 @@ namespace edf::native {
 //
 // Resources handed out here stay owned by the backend handle; the pointer is
 // valid while the handle lives, and must not be released or kept past it.
+class NativeD3D12Device;
 class NativeD3D12RawPass {
  public:
+  // Raw lighting consumes the exact geometry already uploaded for this draw.
+  // Transition through the recorder so its preamble and the next IA bind see
+  // the right state, even with parallel command lists.
+  virtual NativeD3D12Device& gpu() const=0;
+  virtual D3D12_GPU_VIRTUAL_ADDRESS ReadGeometry(NativeBackendBuffer& buffer)=0;
+  virtual D3D12_CPU_DESCRIPTOR_HANDLE ColorView(NativeBackendRenderTarget& color)=0;
   virtual ID3D12Device* device() const=0;
   virtual ID3D12GraphicsCommandList* commands() const=0;
   virtual ID3D12CommandQueue* queue() const=0;

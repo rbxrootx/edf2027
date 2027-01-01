@@ -5,6 +5,7 @@
 // that stay defined where they were (guest_shader_bridge.cpp, or the hook file that uses them most).
 #include "bridge_helpers.h"
 #include "../guest_shader_bridge.h"
+#include "../native_dlss.h"
 #include "../native_renderer_preset.h"
 #include "../../pause_menu.h"
 #include "../../input_latency.h"
@@ -110,7 +111,8 @@ inline const std::array<int32_t,2>& NativeRenderDimensions() {
     // FSR upscaling at startup: the engine renders (and FSR outputs) at the
     // window's size, the scene at a fraction of it (NativeRenderRequest). The
     // validation runs that keep FSR off keep the request.
-    const auto fsr=ParseNativeFsrMode(std::string(REXCVAR_GET(edf_native_fsr)));
+    const auto dlss=NativeDlssRequestedMode();
+    const auto fsr=dlss==NativeFsrMode::Off?ParseNativeFsrMode(std::string(REXCVAR_GET(edf_native_fsr))):std::optional{dlss};
     const bool upscaling=fsr && NativeFsrUpscales(*fsr) &&
       !NativeFsrExcludedBy({REXCVAR_GET(edf_native_ab_alternate)>0,REXCVAR_GET(edf_native_reuse_off_alternate)>0,
                             REXCVAR_GET(edf_native_shadow_render)>0});
@@ -118,8 +120,8 @@ inline const std::array<int32_t,2>& NativeRenderDimensions() {
     const auto size=ResolveNativeRenderSize(request[0],request[1],display[0],display[1],ParseNativeAspectMode(REXCVAR_GET(edf_aspect)));
     if(upscaling) {
       const auto scene=NativeFsrRenderSizeFor(*fsr,uint32_t(size.width),uint32_t(size.height));
-      REXLOG_INFO("Native render size: FSR {} draws the scene at {}x{} and upscales it to the output size below; "
-        "edf_native_render_width/height ({}x{}) are not used while it upscales",NativeFsrModeName(*fsr),scene.width,scene.height,
+      REXLOG_INFO("Native render size: {} {} draws the scene at {}x{} and upscales it to the output size below; "
+        "edf_native_render_width/height ({}x{}) are not used while it upscales",dlss==NativeFsrMode::Off?"FSR":"DLSS",NativeFsrModeName(*fsr),scene.width,scene.height,
         REXCVAR_GET(edf_native_render_width),REXCVAR_GET(edf_native_render_height));
     }
     REXLOG_INFO("Native render size: {}x{}{} (request {}x{}, display {}x{}, aspect {}){}",size.width,size.height,

@@ -21,10 +21,19 @@ buildings, texture overrides or mission logic. Use the game to verify the final 
 
 Start a mission and press **F3**. The small Map Lab panel sits over the city's
 actual game-rendered geometry, materials, shaders, and lighting. Choose a disc
-object, set its distance, and press **Place in 3D view**. The game projects that
+object, set the forward distance, side offset and turn angle, and press **Place in 3D view**. The game projects that
 distance along the camera heading, finds the ground there, and places the object.
 Press F3 again to move through the mission, then reopen it for another placement.
-The panel shows the result of each placement.
+The panel shows the result of each placement. Scroll to reach the placement
+controls on small displays. **Reset placement** restores the default distance
+and clears the offsets. The console equivalent is `placeview tank 25 90 -6`.
+This places a tank 25 metres ahead and 6 metres left, turned 90 degrees.
+In online play the host places shared tanks. The other props are local.
+
+For a practice range choose **Map Lab → Proving Ground** and deploy into
+**Arrival**. The campaign still runs. Press F3 for extra waves, a practice
+enemy cleanup command and building destruction. The host runs those controls.
+The bike, helicopter, position reset and weapon refill are solo options.
 
 Successful placements are appended as `place` commands to
 `map-lab-placements.cfg` in EDF2027's user data folder. In the desktop Map Lab,

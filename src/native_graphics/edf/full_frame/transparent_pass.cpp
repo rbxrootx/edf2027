@@ -6,7 +6,8 @@
 #include "host.h"
 #include "../../native_full_frame_effects.h"
 #include "../../native_scene_cpu_window.h"
-#include "../../native_transparent_items.h"
+#include "../../native_transparent_plan.h"
+#include "../../native_reuse.h"
 #include "../../native_lock_slices.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -69,49 +70,44 @@ class NativeFullFrameTransparentPass final : public edf::native::NativeFramePass
           (frame?frame->batches.size():0)+effects.size()+map_effects.size());
       return;
     }
-    EncodeNativeEffectItems(effects);
-    EncodeNativeEffectItems(map_effects);
     const auto report=[](const std::string& reason) { NativeFullFrameDeclined("transparent",reason); };
     // The effects' activations draw with the jittered camera under FSR.
     const auto& camera=NativeSceneDrawCamera();
-    // The hold's CPU window and activation carry, set by the slice recording
-    // for the items it records (null outside a hold).
-    const NativeSceneCpuWindow<GuestReader>* window=nullptr;
     NativeFullFrameEffectCarry carry;
     const bool share=NativeEffectActivationShare();
-    std::vector<NativeTransparentItem> models;
-    if(frame) for(size_t index=0;index<frame->batches.size();++index)
-      models.push_back({frame->batches[index].key,frame->batches[index].order,[&state,&targets,&carry,frame,index](NativeBackendRecorder& recorder) {
-        const auto& batch=frame->batches[index];
-        // The batch binds its own targets and pipelines: an effect after it activates again.
-        carry.Reset();
-        recorder.SetRenderTargets({targets.colors.data(),targets.count},targets.depth);
-        state.scene_renderer.Render(*state.scene_backend,batch.snapshot,batch.view,1);
-        // The batch bound its own targets and pipelines.
-        ++state.bind_generation;
-        state.recorded={};
-      }});
-    const auto model_count=models.size(),effect_count=effects.size(),map_effect_count=map_effects.size();
-    // Per effect draw: recorded, or declined (reported once per reason).
+    const size_t model_count=frame?frame->batches.size():0,effect_count=effects.size(),map_effect_count=map_effects.size();
+    std::vector<NativeTransparentEntry> sequence;
+    sequence.reserve(model_count+effect_count+map_effect_count);
+    for(size_t i=0;i<model_count;++i) {
+      const auto& batch=frame->batches[i];
+      if(NativeTransparentKeyDrawn(batch.key)) sequence.push_back({batch.key,batch.order,i});
+    }
+    AppendNativeTransparentEffects(sequence,effects);
+    AppendNativeTransparentEffects(sequence,map_effects);
+    const auto combined=PrepareNativeTransparentPlan(sequence,share && NativeReuseAllowed() &&
+                                                    !REXCVAR_GET(edf_native_shadow_render));
+    if(share) {
+      HookTiming encode(HookPhase::FrameNativeEffectEncode);
+      for(const auto& entry:sequence) if(entry.effect)
+        for(auto& draw:entry.effect->draws) EncodeNativeEffectDrawCalls(draw);
+    }
     uint64_t effect_draws=0,effect_declined=0;
-    const auto record_item=[&](NativeBackendRecorder&,const NativeEffectItem& item) {
-      // One item's draws in a row (a run of alike draws activated once, and
-      // with the carry on from the item before it); a model batch may run
-      // between items.
-      effect_draws+=RecordNativeFullFrameEffectsLocked(state,reader_,*window,item.draws,camera,viewport,formats,
-        [&](const std::exception& error) { report(error.what()); ++effect_declined; },share?&carry:nullptr);
-    };
-    auto effect_items=NativeEffectTransparentItems(std::move(effects),record_item);
-    auto map_effect_items=NativeEffectTransparentItems(std::move(map_effects),record_item);
-    std::vector<std::vector<NativeTransparentItem>> sources;
-    sources.push_back(std::move(models)); sources.push_back(std::move(effect_items)); sources.push_back(std::move(map_effect_items));
-    const auto sequence=MergeNativeTransparentItems(std::move(sources));
     const auto recorded=RecordNativeFullFrameItemsSliced(slices,sequence.size(),reader_,carry,
       [&] { return state.active_scene==context.renderer && state.scene_backend==backend && ActiveTargetsLocked(state)==targets; },
       [&](size_t index,const NativeSceneCpuWindow<GuestReader>& hold,NativeFullFrameEffectCarry&) {
-        window=&hold;
-        if(sequence[index].record) sequence[index].record(SceneRecorderLocked(state));
-        window=nullptr;
+        const auto& entry=sequence[index];
+        if(entry.effect) {
+          effect_draws+=RecordNativeFullFrameEffectsLocked(state,reader_,hold,entry.effect->draws,camera,viewport,formats,
+            [&](const std::exception& error) { report(error.what()); effect_declined+=1+entry.merged; },
+            share?&carry:nullptr);
+          return;
+        }
+        const auto& batch=frame->batches[entry.model];
+        carry.Reset();
+        SceneRecorderLocked(state).SetRenderTargets({targets.colors.data(),targets.count},targets.depth);
+        state.scene_renderer.Render(*state.scene_backend,batch.snapshot,batch.view,1);
+        ++state.bind_generation;
+        state.recorded={};
       });
     if(recorded<sequence.size()) {
       ++stale_;
@@ -125,9 +121,9 @@ class NativeFullFrameTransparentPass final : public edf::native::NativeFramePass
     window_items_+=effect_count; ++window_frames_;
     if(++frames_<=4 || frames_%1000==0) {
       // effect_items_mean: per frame since the last line (the load this pass carried).
-      REXLOG_INFO("Native full frame transparent: frames={} model_batches={} effect_items={} map_effect_items={} merged_items={} effect_draws={} effect_declined={} "
+      REXLOG_INFO("Native full frame transparent: frames={} model_batches={} effect_items={} map_effect_items={} merged_items={} effect_draws={} effect_declined={} combined={} "
         "effect_items_mean={:.1f} activations={} shared={} (total {}/{}) stale={} lock_slices={} lock_ms={:.3f} lock_longest_ms={:.3f}",
-        frames_,model_count,effect_count,map_effect_count,sequence.size(),effect_draws,effect_declined,
+        frames_,model_count,effect_count,map_effect_count,sequence.size(),effect_draws,effect_declined,combined,
         double(window_items_)/double(window_frames_),carry.activations,carry.shared,activations_,shared_activations_,stale_,
         slices.slices(),NativeLockSliceMs(slices.held()),NativeLockSliceMs(slices.longest()));
       window_items_=0; window_frames_=0;

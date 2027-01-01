@@ -28,6 +28,7 @@
 #include "../native_font_bindings.h"
 #include "../native_frame_flight.h"
 #include "../native_fsr.h"
+#include "../native_dlss.h"
 #include "../native_generated_indices.h"
 #include "../native_immediate_classify.h"
 #include "../native_material_parameters.h"
@@ -294,6 +295,9 @@ inline NativePacingState& PacingState() {
 // before resolving).
 struct NativeFsrBridgeState {
   NativeFsrUpscaler upscaler;
+  NativeDlssUpscaler ngx;
+  bool dlss=false;
+  int32_t phases=1;
   NativeFsrResetTracker resets;
   bool frame=false,opaque=false;
   uint32_t owner=0;
@@ -666,7 +670,9 @@ struct Bridge {
   uint64_t buffer_write_batches=0;
   uint64_t buffer_write_all_batches=0;
   uint64_t reported_mesh_mismatches=0;
-  NativeMeshCache meshes;
+  // A single city block can contribute over 1400 small debris meshes.
+  // Keep the original byte ceiling while allowing more small allocations.
+  NativeMeshCache meshes{64*1024*1024,4096};
   // Immediate guest buffers may be reused or mutated every draw. This cache
   // compares all bytes and stays separate from long-lived scene geometry.
   NativeMeshCache immediate_meshes{4*1024*1024,256,true};

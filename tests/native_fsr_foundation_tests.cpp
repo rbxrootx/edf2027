@@ -105,11 +105,13 @@ float4 PS(float4 p : SV_POSITION) : SV_TARGET { return tint; }
   return backend.CreatePipeline(desc);
 }
 // A full-screen Load of t0 into a target of `rtv`.
-NativeBackendPipeline& LoadPipeline(NativeRenderBackend& backend,uint32_t rtv,const char* texture_type,uint64_t id) {
-  const std::string source=std::string("Texture2D<")+texture_type+R"(> image : register(t0);
+NativeBackendPipeline& LoadPipeline(NativeRenderBackend& backend,uint32_t rtv,const char* texture_type,uint64_t id,
+                                    bool multisampled=false) {
+  const std::string layout=multisampled?"Texture2DMS<":"Texture2D<";
+  const std::string load=multisampled?"image.Load(int2(p.xy), 3)":"image.Load(int3(p.xy, 0))";
+  const std::string source=layout+texture_type+R"(> image : register(t0);
 float4 VS(float3 p : POSITION) : SV_POSITION { return float4(p, 1); }
-)"+texture_type+R"( PS(float4 p : SV_POSITION) : SV_TARGET { return image.Load(int3(p.xy, 0)); }
-)";
+)"+texture_type+" PS(float4 p : SV_POSITION) : SV_TARGET { return "+load+"; }\n";
   const auto vs=Compile(source.c_str(),"VS","vs_5_0"),ps=Compile(source.c_str(),"PS","ps_5_0");
   NativeBackendPipelineDesc desc{};
   desc.vertex=Bytes(*vs.Get()); desc.pixel=Bytes(*ps.Get());
@@ -150,14 +152,21 @@ void TestDepthSrv() {
   const auto typed=backend->CreateRenderTarget(typed_desc);
   Check(!typed->texture() && raw->Resource(*typed)->GetDesc().Format==DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
         "an unsampled depth target is no longer typed D32S8");
-  // MSAA depth still works; only the SRV is 1x-only.
+  // The DXR lighting pass reads MSAA depth with Texture2DMS.
+  std::unique_ptr<NativeBackendRenderTarget> sampled_msaa;
   if(backend->SupportsSamples(DXGI_FORMAT_D32_FLOAT_S8X24_UINT,4)) {
     NativeBackendTextureDesc msaa=typed_desc; msaa.samples=4;
     Check(backend->CreateRenderTarget(msaa)!=nullptr,"a 4x depth target could not be created");
     msaa.sampled=true;
+    sampled_msaa=backend->CreateRenderTarget(msaa);
+    Check(sampled_msaa->texture() &&
+          raw->Resource(*sampled_msaa->texture())==raw->Resource(*sampled_msaa) &&
+          raw->Resource(*sampled_msaa)->GetDesc().SampleDesc.Count==4,
+          "4x sampled depth must expose its original four samples");
+    auto multisample_color=color_desc; multisample_color.sampled=true; multisample_color.samples=4;
     bool refused=false;
-    try { backend->CreateRenderTarget(msaa); } catch(const std::exception&) { refused=true; }
-    Check(refused,"a multisampled depth target was given an SRV");
+    try { backend->CreateRenderTarget(multisample_color); } catch(const std::exception&) { refused=true; }
+    Check(refused,"a multisampled colour target bypassed resolve");
   }
 
   NativeBackendTextureDesc float_desc{};
@@ -198,6 +207,23 @@ void TestDepthSrv() {
   const auto plane=backend->ReadRenderTarget(*depth);
   Check(plane.size()==size_t(kSize)*kSize*4 && FloatAt(plane,kSize,2,kSize-3)==0.5f &&
         FloatAt(plane,kSize,kSize-3,2)==0.25f,"the typeless depth plane does not read back as written");
+  if(sampled_msaa && sampled_msaa->texture()) {
+    auto& read_sample=LoadPipeline(*backend,DXGI_FORMAT_R32_FLOAT,"float",9,true);
+    backend->BeginFrame();
+    auto& pass=backend->Recorder();
+    pass.SetRenderTargets({},sampled_msaa.get());
+    pass.ClearDepthStencil(*sampled_msaa,true,true,0.75f,0);
+    pass.SetRenderTargets(copies,nullptr);
+    pass.SetViewport({0,0,kSize,kSize,0,1});
+    pass.ClearColor(*depth_copy,{-1,0,0,0});
+    pass.SetPipeline(read_sample);
+    pass.SetVertexBuffer(0,*geometry.cover,12,0);
+    pass.SetTexture(NativeBackendStage::Pixel,0,sampled_msaa->texture());
+    pass.Draw(3,0);
+    backend->Submit();
+    const auto samples=backend->ReadRenderTarget(*depth_copy);
+    Check(FloatAt(samples,kSize,11,18)==0.75f,"4x depth SRV sample 3 did not match the depth clear");
+  }
   CheckClean(*backend,"depth SRV");
   std::cout << "depth SRV: lower-left " << lower_left << ", upper-right " << upper_right << '\n';
 }

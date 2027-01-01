@@ -20,6 +20,8 @@
 #include "../../bridge/bridge_state.h"
 #include "../../bridge/bridge_helpers.h"
 #include <rex/hook.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xfile.h>
 #include <rex/cvar.h>
 #include <rex/ppc/func.h>
 #include <rex/logging.h>
@@ -121,7 +123,7 @@ REX_HOOK_RAW(sub_821E9BA0) {
 // reusable. This is conservative and is not synchronization with a concurrent draw.
 REX_EXTERN(__imp__NtReadFile);
 REX_HOOK_RAW(edf_native_NtReadFile) {
-  const auto destination=ctx.r8.u32,bytes=ctx.r9.u32,status=ctx.r7.u32;
+  const auto handle=ctx.r3.u32,destination=ctx.r8.u32,bytes=ctx.r9.u32,status=ctx.r7.u32;
   // SDK queues an APC only with a non-low-bit routine and nonnull context.
   // Without that path, audited guest outputs are data and the status block;
   // event/completion-port and memory-invalidation work changes host metadata.
@@ -135,7 +137,22 @@ REX_HOOK_RAW(edf_native_NtReadFile) {
   if(notify_trace) notify_trace->Finish();
   {
     edf::native::LoadTraceScope read_trace(trace,edf::native::LoadTraceKind::FileRead,bytes);
+    const auto started=trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     __imp__NtReadFile(ctx,base);
+    if(trace) {
+      const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+      read_trace.Finish();
+      if(ms>=2.0 || bytes==65536) {
+        if(auto* kernel=rex::system::kernel_state()) {
+          const auto file=kernel->object_table()->LookupObject<rex::system::XFile>(handle);
+          if(file && file->file()) {
+            static std::atomic<unsigned> samples{0};
+            if(ms>=2.0 || samples.fetch_add(1,std::memory_order_relaxed)<12)
+              REXLOG_INFO("Native stream read: file={} bytes={} ms={:.3f}",file->name(),bytes,ms);
+          }
+        }
+      }
+    }
   }
   if(trace) notify_trace.emplace(true,edf::native::LoadTraceKind::FileReadNotify);
   NotifyCompletedNativeBufferWrite(base,destination,bytes,true);

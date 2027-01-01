@@ -72,6 +72,8 @@ foreach(item "42:sub_821FD428" "10:sub_821FD8F8" "12:__savegprlr_22" "17:__saveg
     endif()
     string(APPEND result "#include \"edf2017_funcs.${shard}.h\"\n${body}\n")
 endforeach()
+# NtReadFile's optional stream timing path inspects the open file.
+string(APPEND result "#include <rex/system/xfile.h>\n")
 # Exercise the actual native import adapter against a controlled SDK provider.
 # The hooks exercised below, from the files they are in: the buffer providers and locks, the declaration and shader
 # binding setters and the physical frees (edf/hooks/buffers.cpp, draw.cpp and models.cpp once split out).

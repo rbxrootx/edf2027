@@ -4,6 +4,8 @@
 #define NOMINMAX
 #endif
 #include "host.h"
+#include "../../../physics/debris_meshes.h"
+#include "../../../physics/standing_buildings.h"
 #include "../../native_full_frame_model_cache.h"
 #include "../../native_full_frame_models.h"
 #include "../../native_lock_slices.h"
@@ -32,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+REXCVAR_DEFINE_BOOL(edf_box3d,true,"EDF2027/Graphics","Simulate nearby destructible building sections and rubble with Box3D");
+REXCVAR_DEFINE_BOOL(edf_debris_trace,false,"EDF2027/Diagnostics","Sample Box3D bodies, impulses, contacts and step times");
 namespace {
 // The full frame's Models pass: NativeFullFrameModels::Build over the
 // renderable registry snapshot and the view's camera; the opaque batches are
@@ -63,8 +67,11 @@ class NativeFullFrameModelsPass final : public edf::native::NativeFramePass {
     shared_->transparent.reset();
     shared_->velocity.reset();
     shared_->model_order=0;
-    const auto registry=context.inputs.registry;
-    if(!registry || registry->entries.empty() || !context.view.scene) { ++empty_; return; }
+    auto registry=context.inputs.registry;
+    if(!registry || registry->entries.empty() || !context.view.scene) {
+      if(debris_on_ && (!registry || registry->entries.empty())) ResetDebris();
+      ++empty_; return;
+    }
     NativeFullFrameModelCamera camera;
     camera.visibility=NativeFullFrameVisibilityView(reader_,context.view.scene);
     // context+0/+4 as 821A5080 stores them per view: the mode-1 bucket key.
@@ -84,6 +91,33 @@ class NativeFullFrameModelsPass final : public edf::native::NativeFramePass {
       ++broken_;
     }
     if(!native_scene_pass_camera || !context.renderer) { ++empty_; return; }
+    // Only the presentation snapshot changes. The original visibility
+    // walk above still decides the game's clBrokenObject lifetime.
+    if(REXCVAR_GET(edf_box3d)) {
+      std::array<edf::physics::Blast,64> events;
+      const auto count=edf::physics::BlastsSince(blast_cursor_,events);
+      auto meshes=[&](const NativeRenderEntry& e,std::span<edf::physics::DebrisMesh> out)->size_t {
+        if(e.models.empty() || !e.models.front().layout ||
+           !RenderRegistry().Alive(e.object,e.generation) || reader_.Word(e.object)!=e.type->vtable) return 0;
+        const auto& layout=*e.models.front().layout;
+        if(layout.instance!=e.models.front().instance || reader_.Word(layout.instance+4)!=layout.node) return 0;
+        return edf::physics::ReadRigidDebris(layout,reader_,out);
+      };
+      auto buildings=[&](const std::array<float,3>& point,std::span<edf::physics::StandingBox> boxes)->size_t {
+        const auto& scene=context.inputs.publication;
+        return scene?buildings_.Near(scene->sources,reader_,point,boxes):0;
+      };
+      registry=debris_.Apply(registry,meshes,std::span(events).first(count),buildings);
+      const auto& d=debris_.stats();
+      if(REXCVAR_GET(edf_debris_trace) && d.tick!=debris_log_tick_ && (d.active || d.created || d.retired || d.blasts || count)) {
+        debris_log_tick_=d.tick;
+        REXLOG_INFO("Box3D tick={} active={} awake={} building={} created={} retired={} hits={} ground={} blasts={} "
+                    "dropped={} invalid={} limited={} standing={} steps={} floor={:.1f} ms={:.3f}",
+          d.tick,d.active,d.awake,d.building_parts,d.created,d.retired,d.contacts,d.ground_hits,d.blasts,d.dropped,
+          d.invalid,d.limited,d.standing,d.steps,d.floor,d.elapsed_ms);
+      }
+      debris_on_=true;
+    } else if(debris_on_) ResetDebris();
     camera.pass=*native_scene_pass_camera;
     camera.animation=NativeFullFrameAnimation(context.inputs);
     NativeFullFrameModelPass pass;
@@ -283,6 +317,16 @@ class NativeFullFrameModelsPass final : public edf::native::NativeFramePass {
         source_audits_,source_mismatches_,source_probe_failures_);
   }
  private:
+  void ResetDebris() {
+    debris_.Reset();
+    buildings_.Clear();
+    edf::physics::BlastsSince(blast_cursor_,{});
+    debris_on_=false;
+  }
+  edf::physics::DebrisWorld debris_;
+  edf::physics::BuildingIndex buildings_;
+  uint64_t blast_cursor_=0,debris_log_tick_=0;
+  bool debris_on_=false;
   const edf::native::GuestReader reader_;
   std::shared_ptr<edf::native::NativeFullFrameModelsShared> shared_;
   edf::native::NativeFullFrameModels models_;

@@ -8,6 +8,7 @@
 #include "../../native_ab_alternate.h"
 #include "../../native_frame_times.h"
 #include "../../native_fsr.h"
+#include "../../native_dxr.h"
 #include "../../native_full_frame_post.h"
 #include "../../native_gpu_pass_timings.h"
 #include "../../native_motion_vector_pass.h"
@@ -692,11 +693,39 @@ class NativeFullFrameHost final : public edf::native::NativeFrameHost {
     edf::native::HookTiming timing(index<count?edf::native::HookPhase(first+index):edf::native::HookPhase::FrameNative,index<count);
     const GpuPassSpan gpu(pass.name());
     if(shadow_) shadow_->Label(std::string("native.")+pass.name());
-    pass.Record(context);
+    const auto name=std::string_view(pass.name());
+    if(name=="models") ray_casters_.clear();
+    const bool collect=(name=="models" || name=="static_world") && edf::native::NativeRayLightingOn();
+    {
+      edf::native::NativeShadowCapture capture(collect ? &ray_casters_ : nullptr);
+      pass.Record(context);
+    }
+    if(collect && name=="static_world") ShadeWorld(context);
     // FSR: the opaque-only colour (sky, opaque models, static world), after
     // the last of them and before the effects and transparent passes, for the
     // reactive mask.
     if(edf::native::native_scene_draw_camera && std::string_view(pass.name())=="static_world") CopyFsrOpaque(context);
+  }
+  std::vector<edf::native::NativeCaster> ray_casters_;
+  void ShadeWorld(const edf::native::NativeFrameContext& context) {
+    if(ray_casters_.empty() || !edf::native::native_scene_pass_camera) return;
+    auto& state=edf::native::State();
+    std::lock_guard submission(state.submissions);
+    std::lock_guard lock(state.mutex);
+    const auto scene=state.scenes.find(context.renderer);
+    if(state.active_scene!=context.renderer || scene==state.scenes.end() || !state.scene_backend) return;
+    auto& target=scene->second;
+    if(!target.color.backend_surface || !target.depth.backend_target) return;
+    const auto& v=context.viewport;
+    const auto rect=edf::native::ScaleNativeViewport({float(v.x),float(v.y),float(v.width),float(v.height),0,1},
+                                                      state.fsr.view_scale);
+    const auto& camera=edf::native::native_scene_draw_camera ? *edf::native::native_scene_draw_camera :
+                                                               *edf::native::native_scene_pass_camera;
+    edf::native::DrawNativeRayLighting({state.scene_backend,edf::native::SceneRecorderLocked(state),
+      *target.color.backend_surface,*target.depth.backend_target,camera,rect,ray_casters_});
+    ++state.bind_generation;
+    state.recorded={};
+    edf::native::BindActiveTarget(state);
   }
   void CopyFsrOpaque(const edf::native::NativeFrameContext& context) {
     auto& state=edf::native::State();
@@ -704,6 +733,7 @@ class NativeFullFrameHost final : public edf::native::NativeFrameHost {
     std::lock_guard lock(state.mutex);
     auto& fsr=state.fsr;
     const auto scene=state.scenes.find(context.renderer);
+    if(fsr.dlss) return;
     auto* opaque=fsr.upscaler.opaque_texture();
     if(!fsr.frame || fsr.owner!=context.renderer || state.active_scene!=context.renderer || scene==state.scenes.end() ||
        !opaque || !scene->second.color.backend_surface) return;

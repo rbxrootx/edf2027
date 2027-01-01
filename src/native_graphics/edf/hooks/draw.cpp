@@ -4334,6 +4334,7 @@ REX_HOOK_RAW(sub_821FD8F8) {
     if (state.render_targets.contains(state.active_target) || output_draw) {
       ++state.immediate_draws;
       try {
+        if (output_draw) edf::native::SetSceneRemaster(*state.shaders.at(state.linked_pixel).bindings);
         const edf::native::GuestReader backing(base);
         const edf::native::GuestReadWindow reader(backing,backing.Add(ctx.r3.u32,1024),12416-1024);
         if (output_draw && reader.Word(reader.Add(ctx.r3.u32,12168))!=state.scenes.at(state.active_output).output_surface)

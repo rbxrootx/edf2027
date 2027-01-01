@@ -1,4 +1,5 @@
 #include "d3d11_effect.h"
+#include "remaster_shader.h"
 #include "native_disk_cache.h"
 #include "native_first_use.h"
 #include "native_frame_times.h"
@@ -300,6 +301,16 @@ float3 EdfNativeNormalize(float3 v) { if(dot(v,v)==0) return 0; return normalize
 float4 EdfNativeNormalize(float4 v) { if(dot(v,v)==0) return 0; return normalize(v); }
 #define normalize EdfNativeNormalize
 )"+AdaptNormalReconstruction(effect.source),compile_entry=entry.name;
+  if (entry.pixel && entry.name == "PS_Bloom" &&
+      effect.source.find("PS_Bloom(VS_OUTPUT") != std::string::npos &&
+      effect.source.find("float4 UV0") != std::string::npos &&
+      effect.source.find("m_DiffuseTexture0_Sampler") != std::string::npos &&
+      effect.source.find("m_DiffuseTexture1_Sampler") != std::string::npos &&
+      effect.source.find("g_PostEffect_MiddleGray") != std::string::npos &&
+      effect.source.find("m_Tone_Sampler") != std::string::npos) {
+    source += kRemasterPost;
+    compile_entry = "edf_RemasteredScene";
+  }
   if (reverse_depth) {
     if (entry.pixel) throw std::runtime_error("depth reversal requires a vertex shader");
     // Preprocess first so comments, includes and macros cannot masquerade as

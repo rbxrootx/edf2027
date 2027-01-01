@@ -5,6 +5,7 @@
 #include "native_render_backend.h"
 #include <array>
 #include <map>
+#include <list>
 #include <memory>
 #include <optional>
 
@@ -116,6 +117,19 @@ class NativeIndexedMesh {
     void DrawInstanced(NativeBackendRecorder& recorder,uint32_t instances) const;
     const NativeOwnedInputLayout& input_layout() const { return *layout_; }
     const NativeRenderBackend* backend() const { return backend_.get(); }
+    // Borrowed only until this recording's retained draw retires. Index and
+    // vertex generations are checked separately when caching acceleration data.
+    struct TriangleSource {
+      NativeBackendBuffer* vertices;
+      NativeBackendBuffer* indices;
+      std::weak_ptr<const void> vertex_generation,index_generation;
+      uint32_t stride,vertex_count,index_width,first,count;
+      int32_t base;
+    };
+    TriangleSource Triangles() const {
+      return { vertices_->storage_.get(),indices_->storage_.get(),vertices_,indices_,
+               stride_,vertices_->vertex_count_,indices_->width_,first_,count_,base_ };
+    }
    private:
     friend class NativeIndexedMesh;
     RetainedDraw(std::shared_ptr<NativeRenderBackend> backend,
@@ -306,11 +320,24 @@ class NativeMeshCache {
     uint32_t stride,index_bytes;
     std::unique_ptr<NativeIndexedMesh> mesh;
     size_t bytes;
-    uint64_t used;
+    std::list<Key>::iterator recency;
     std::shared_ptr<const NativeDeclaration> owned_declaration;
     std::shared_ptr<const NativeGeneratedIndices> owned_indices;
   };
+  // Rebuilding hundreds of debris meshes can evict another full cache in
+  // a single frame. Each hit promotes one node without a second map lookup,
+  // and an eviction never scans the other meshes.
+  std::list<Key> recency_;
   std::map<Key,Entry,NativeMeshKeyLess> entries_;
+  void Touch(Entry& entry) {
+    if(entry.recency!=recency_.begin()) recency_.splice(recency_.begin(),recency_,entry.recency);
+  }
+  auto Erase(decltype(entries_)::iterator it) {
+    ForgetLookup(it->first);
+    recency_.erase(it->second.recency);
+    bytes_-=it->second.bytes;
+    return entries_.erase(it);
+  }
   // Only accelerates key lookup; every hit still validates layout and sources.
   Entry* last_entry_=nullptr;
   Key last_key_{};
@@ -349,6 +376,6 @@ class NativeMeshCache {
   Spend spend_;
   Key last_vertex_mismatch_{},last_index_mismatch_{};
   uint64_t entry_evictions_=0,budget_evictions_=0;
-  uint64_t tick_=0,hits_=0,builds_=0;
+  uint64_t hits_=0,builds_=0;
 };
 }

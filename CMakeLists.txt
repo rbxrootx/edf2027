@@ -30,9 +30,25 @@ if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$" AND NOT EDF2
     endif()
 endif()
 
+option(EDF2027_CONTENT_ONLY "Build the read-only content inspector and tests without the game SDK" OFF)
+if(EDF2027_CONTENT_ONLY)
+    include(cmake/edf_content.cmake)
+    return()
+endif()
 option(EDF2027_NATIVE_GRAPHICS_ONLY "Build native graphics tools without ReXGlue or Xenos" OFF)
 option(EDF2027_USE_TRACKED_CODEGEN
     "Compile checked-in guest sources without running the private codegen fork (host-only changes)" OFF)
+option(EDF2027_HEADLESS_SERVER_ONLY "Build the multiplayer server without the game SDK" OFF)
+option(EDF2027_BUILD_MULTIPLAYER "Build native multiplayer and the standalone server" ON)
+if(EDF2027_HEADLESS_SERVER_ONLY OR (EDF2027_BUILD_MULTIPLAYER AND NOT EDF2027_NATIVE_GRAPHICS_ONLY))
+    enable_language(C)
+    add_subdirectory(third_party/enet EXCLUDE_FROM_ALL)
+    add_subdirectory(third_party/luau EXCLUDE_FROM_ALL)
+    add_subdirectory(src/multiplayer)
+endif()
+if(EDF2027_HEADLESS_SERVER_ONLY)
+    return()
+endif()
 add_subdirectory(src/native_graphics)
 if(EDF2027_NATIVE_GRAPHICS_ONLY)
     return()
@@ -131,24 +147,46 @@ set(EDF2027_SOURCES
     src/input_hooks.cpp
     src/launcher_cvars.cpp
     src/native_kbm.cpp
+    src/wing_diver.cpp
+    src/wing_arsenal.cpp
     src/manual_reload.cpp
     src/input_latency.cpp
     src/diagnostics.cpp
     src/kernel_tick_timer.cpp
+    src/stream_cache.cpp
     src/version.cpp
     # In-game console (docs/console.md).
     src/console/console.cpp
     src/console/console_game.cpp
+    src/native_frontend.cpp
     # Exactness gate for guest codegen changes (docs/codegen-overhead.md).
     src/guest_state_hash.cpp
 )
+
+include(cmake/edf_content.cmake)
 
 if(WIN32)
     list(APPEND EDF2027_SOURCES src/net_pad.cpp src/lan_audio_system.cpp)
     add_library(edf_native_sdk_ui STATIC src/native_graphics/native_immediate_drawer.cpp src/native_graphics/native_backend_immediate_drawer.cpp)
     target_link_libraries(edf_native_sdk_ui PUBLIC edf_native_d3d11 rex::runtime)
     add_executable(edf2027 WIN32 ${EDF2027_SOURCES})
-    target_sources(edf2027 PRIVATE src/native_graphics/guest_shader_bridge.cpp)
+    target_sources(edf2027 PRIVATE src/native_graphics/guest_shader_bridge.cpp src/operations_screen.cpp)
+    include(cmake/edf_raytracing.cmake)
+    include(cmake/edf_dlss.cmake)
+    include(cmake/edf_box3d.cmake)
+    target_link_libraries(edf2027 PRIVATE edf_local_content)
+    # The pinned code generator makes hot direct calls with clang's register
+    # ABI. Keep its optimized bodies as the originals, also covering the
+    # ordinary virtual entry points without modifying generated output.
+    if(EDF2027_BUILD_MULTIPLAYER)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.partition.json" _edf_layout)
+        foreach(_entry IN ITEMS 820C1D28 821ADCE8 820C1F08 820C1D40)
+            string(JSON _unit GET "${_edf_layout}" assignments "${_entry}")
+            set_property(SOURCE "generated/default/edf2017_recomp.${_unit}.cpp" APPEND
+                PROPERTY COMPILE_DEFINITIONS "__fast_sub_${_entry}=edf_retail_${_entry}")
+        endforeach()
+        unset(_edf_layout)
+    endif()
     # Split out of the bridge (same target, so the same host optimization flags): its cvars,
     # hook timing and bridge locks, and the shared bridge state (State()).
     target_sources(edf2027 PRIVATE src/native_graphics/bridge/native_cvars.cpp
@@ -198,6 +236,23 @@ endif()
 
 # The host owns native D3D12 rendering. Do not request an SDK GPU emulation plugin.
 rexglue_setup_target(edf2027)
+
+if(EDF2027_BUILD_MULTIPLAYER)
+    if(TARGET edf2017_codegen)
+        add_dependencies(edf_port_build_fingerprint edf2017_codegen)
+    endif()
+    target_compile_definitions(edf2027 PRIVATE EDF2027_BUILD_MULTIPLAYER=1)
+    if(WIN32)
+        target_link_libraries(edf2027 PRIVATE iphlpapi)
+    endif()
+    target_link_libraries(edf2027 PRIVATE edf_multiplayer_client edf_multiplayer_server_core)
+    add_dependencies(edf2027 edf_port_build_fingerprint)
+    if(WIN32)
+        add_custom_command(TARGET edf2027 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:edf2027_sodium>" "$<TARGET_FILE_DIR:edf2027>" VERBATIM)
+    endif()
+endif()
 
 # Build identity (src/version.cpp): regenerated on every build, rewritten only when the
 # commit or the dirty flag changes, and seen only by version.cpp.
@@ -713,6 +768,9 @@ endif()
 set(EDF2027_D3DCOMPILER_DLL "C:/Program Files (x86)/Windows Kits/10/Redist/D3D/x64/d3dcompiler_47.dll"
     CACHE FILEPATH "Windows SDK redistributable d3dcompiler_47.dll for package_release")
 set(EDF2027_PACKAGE_DLLS ${EDF2027_RUNTIME_DLLS} ${EDF2027_SDK_AUX_DLLS} ${EDF2027_D3DCOMPILER_DLL})
+if(EDF2027_BUILD_MULTIPLAYER AND WIN32)
+    list(APPEND EDF2027_PACKAGE_DLLS "$<TARGET_FILE:edf2027_sodium>")
+endif()
 foreach(_dll msvcp140 msvcp140_atomic_wait vcruntime140 vcruntime140_1)
     list(APPEND EDF2027_PACKAGE_DLLS ${EDF2027_VC_RUNTIME_DIR}/${_dll}.dll)
 endforeach()

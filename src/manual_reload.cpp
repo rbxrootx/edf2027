@@ -26,6 +26,7 @@
 #include <rex/types.h>
 
 #include "manual_reload.h"
+#include "wing_diver.h"
 #include "manual_reload_logic.h"
 #include "pause_menu.h"
 #include "scripted_input_logic.h"
@@ -160,5 +161,6 @@ void OnGuestPad(const uint8_t* base, uint32_t user, const PadPoll& poll) {
 REX_EXTERN(__imp__sub_820DF778);
 REX_HOOK_RAW(sub_820DF778) {
   if (edf::reload::Enabled()) edf::reload::OnWeaponUpdate(base, ctx.r3.u32);
+  edf::wing::BeforeWeapons(base, ctx.r3.u32);
   __imp__sub_820DF778(ctx, base);
 }

@@ -118,6 +118,11 @@ endforeach()
 # also reach the target's PCH, so the PCH and its TUs always agree.
 _edf_opt_profile_flags(_edf_guest_flags "${EDF_GUEST_OPT_PROFILE}")
 _edf_opt_profile_flags(_edf_host_flags "${EDF_HOST_OPT_PROFILE}")
+# Exercise the inline effect math and its reference on the same floating-point
+# target as the renderer. Mixing software FMA and FMA3 changes NaN payloads.
+if(TARGET edf_native_full_frame_effects_tests)
+    target_compile_options(edf_native_full_frame_effects_tests PRIVATE ${_edf_host_flags})
+endif()
 foreach(_t IN LISTS _edf_guest_targets)
     target_compile_options(${_t} PRIVATE ${_edf_guest_flags})
 endforeach()
