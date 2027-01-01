@@ -21,6 +21,19 @@ CMakeFiles/
 
 # Copyrighted game data (never commit)
 *.iso
+*.cpk
+*.mrab
+*.rab
+*.mdb
+*.cas
+*.canm
+*.mab
+*.rmpa
+*.marc
+*.i64
+*.id0
+*.id1
+*.id2
 *.xex
 *.xMap
 *.xRes
@@ -61,3 +74,13 @@ __pycache__/
 
 # Internal notes, audits and one-off RE scripts (local only)
 /internal/
+
+# External SDK and its runtime
+/nvidia-sdk/
+nvngx*.dll
+nvsdk_ngx*.lib
+
+# Per-host multiplayer identities and runtime files
+*.edfkey
+/server-data/
+/server-state/
