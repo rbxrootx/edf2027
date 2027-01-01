@@ -15,6 +15,7 @@
 #include <memory>
 #include <numbers>
 #include <mutex>
+#include <unordered_map>
 #include <stdexcept>
 #include <vector>
 namespace edf::native { namespace {
@@ -68,9 +69,10 @@ struct Cache {
   std::vector<WingSkinVertex> skin;
   std::vector<std::array<float,8>> bind_vertices;
   int idle_clip=-1,walk_clip=-1,run_clip=-1,fly_clip=-1;
-  void Load(NativeRenderBackend& gpu,const wing::ModelAsset& asset) {
+  int right_hand=-1;
+  void Load(NativeRenderBackend& gpu,const wing::ModelAsset& asset,bool animated=true) {
     vertex.reset();index.reset();sections.clear();textures.clear();skin.clear();bind_vertices.clear();
-    motion.reset();idle_clip=walk_clip=run_clip=fly_clip=-1;backend=nullptr;source=nullptr;
+    motion.reset();idle_clip=walk_clip=run_clip=fly_clip=right_hand=-1;backend=nullptr;source=nullptr;
     std::vector<Vertex> verts;std::vector<uint16_t> indices;
     const auto& b=asset.bytes;
     if(b.size()<48)throw std::runtime_error("truncated Wing MDB header");
@@ -118,8 +120,9 @@ struct Cache {
       }
       size_t uv=0;bool has_uv=false;
       for(const auto& field:part.layout)if(field.semantic=="texcoord"&&field.format==12){uv=field.offset;has_uv=true;break;}
-      if(p+8>part.stride||n+8>part.stride||!has_uv||uv+8>part.stride||!has_weight||weight+16>part.stride||
-         !has_joints||joints+4>part.stride||part.vertices>65535||part.indices>65535)
+      if(p+8>part.stride||n+8>part.stride||!has_uv||uv+8>part.stride||
+         (animated&&(!has_weight||weight+16>part.stride||!has_joints||joints+4>part.stride))||
+         part.vertices>65535||part.indices>65535)
         throw std::runtime_error("invalid Wing MDB mesh extent");
       sections.push_back({uint32_t(indices.size()),part.indices,uint32_t(verts.size()),diffuse_by_material.at(part.material)});
       for(uint32_t i=0;i<part.vertices;++i) {
@@ -129,16 +132,18 @@ struct Cache {
         if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))
           throw std::runtime_error("invalid Wing MDB vertex");
         verts.push_back(v);
-        WingSkinVertex influence;
-        for(size_t k=0;k<4;++k){influence.weights[k]=F32(b+weight+k*4);influence.joints[k]=b[joints+k];}
-        skin.push_back(influence);
+        if(animated){
+          WingSkinVertex influence;
+          for(size_t k=0;k<4;++k){influence.weights[k]=F32(b+weight+k*4);influence.joints[k]=b[joints+k];}
+          skin.push_back(influence);
+        }
         bind_vertices.push_back({v.x,v.y,v.z,v.nx,v.ny,v.nz,v.u,v.v});
       }
       for(uint32_t i=0;i<part.indices;++i)
         indices.push_back(U16(asset.bytes.data()+part.index_data+size_t(i)*2));
     }
     if(verts.empty()||indices.empty())throw std::runtime_error("empty Wing MDB geometry");
-    if(!asset.motion_bytes.empty()){
+    if(animated&&!asset.motion_bytes.empty()){
       const auto motion=content::InspectMotion(asset.motion_bytes);
       REXLOG_INFO("Wing MDB animation source: {} original clips, {} tracks",motion.clips.size(),motion.tracks);
       unsigned listed=0;
@@ -150,6 +155,8 @@ struct Cache {
       }
       try{
         this->motion=std::make_unique<WingMotion>(asset);
+        const auto hand=std::find(asset.layout.bones.begin(),asset.layout.bones.end(),"te_r");
+        if(hand!=asset.layout.bones.end())right_hand=int(hand-asset.layout.bones.begin());
         for(size_t i=0;i<this->motion->clips().size();++i){
           const auto& name=this->motion->clips()[i].name;
           if(name=="stand_hand")idle_clip=int(i);
@@ -157,8 +164,8 @@ struct Cache {
           if(name=="run_f_hand")run_clip=int(i);
           if(name=="fly_neutral_hand")fly_clip=int(i);
         }
-        REXLOG_INFO("Wing MDB skinning ready: idle={} walk={} run={} fly={} weighted vertices={}",
-          idle_clip,walk_clip,run_clip,fly_clip,skin.size());
+        REXLOG_INFO("Wing MDB skinning ready: idle={} walk={} run={} fly={} right_hand={} weighted vertices={}",
+          idle_clip,walk_clip,run_clip,fly_clip,right_hand,skin.size());
       }catch(const std::exception& e){REXLOG_WARN("Wing MDB animation disabled: {}",e.what());}
     }
     std::array<float,3> lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
@@ -176,6 +183,47 @@ struct Cache {
   }
 };
 Cache& Mesh(){static Cache value;return value;}
+Cache& WeaponMesh(){static Cache value;return value;}
+struct WeaponAssets {
+  const content::Catalog* catalog=nullptr;
+  std::unordered_map<std::string,std::shared_ptr<wing::ModelAsset>> models;
+  std::shared_ptr<const wing::ModelAsset> Get(const content::Catalog& source,std::string_view name){
+    if(catalog!=&source){models.clear();catalog=&source;}
+    const auto it=models.find(std::string(name));
+    if(it!=models.end())return it->second;
+    const auto* record=source.Find(name);
+    if(!record||record->kind!=content::Kind::Model)throw std::runtime_error("Wing weapon MDB missing from archive");
+    auto model=std::make_shared<wing::ModelAsset>();
+    model->bytes=source.Read(*record);
+    model->layout=content::InspectModel(model->bytes);
+    if(model->layout.bones.size()>1){
+      const auto base=U32(model->bytes.data()+20)+192+32;
+      if(base+64<=model->bytes.size())
+        REXLOG_INFO("Wing weapon MDB bone rest: {} origin={:.2f},{:.2f},{:.2f} X={:.2f},{:.2f},{:.2f} Z={:.2f},{:.2f},{:.2f}",
+          name,F32(model->bytes.data()+base+48),F32(model->bytes.data()+base+52),F32(model->bytes.data()+base+56),
+          F32(model->bytes.data()+base),F32(model->bytes.data()+base+4),F32(model->bytes.data()+base+8),
+          F32(model->bytes.data()+base+32),F32(model->bytes.data()+base+36),F32(model->bytes.data()+base+40));
+    }
+    for(const auto& texture:model->layout.textures){
+      auto same=[](std::string_view a,std::string_view b){
+        if(a.size()!=b.size())return false;
+        for(size_t i=0;i<a.size();++i)if(std::tolower(static_cast<unsigned char>(a[i]))!=
+          std::tolower(static_cast<unsigned char>(b[i])))return false;
+        return true;
+      };
+      const auto found=std::find_if(source.records.begin(),source.records.end(),[&](const auto& candidate){
+        return candidate.source==record->source&&candidate.group==record->group&&
+          candidate.kind==content::Kind::Texture&&same(candidate.name,texture);
+      });
+      model->textures.push_back(found==source.records.end()?std::vector<uint8_t>{}:source.Read(*found));
+    }
+    REXLOG_INFO("Wing weapon MDB loaded: {} vertices={} triangles={} textures={}",name,
+      model->layout.vertices,model->layout.triangles,model->textures.size());
+    models.emplace(std::string(name),model);
+    return model;
+  }
+};
+WeaponAssets& Weapons(){static WeaponAssets value;return value;}
 std::array<float,16> Transform(const wing::Pose& pose,const NativeScenePassCamera& camera){
   const float c=std::cos(pose.yaw+std::numbers::pi_v<float>),s=std::sin(pose.yaw+std::numbers::pi_v<float>);
   const std::array<float,16> world{c,0,-s,0,0,1,0,0,s,0,c,0,pose.x,pose.y,pose.z,1};
@@ -184,19 +232,25 @@ std::array<float,16> Transform(const wing::Pose& pose,const NativeScenePassCamer
     result[r*4+col]+=world[r*4+k]*std::bit_cast<float>(camera.view_projection[k*4+col]);
   return result;
 }
+std::array<float,16> Multiply(const std::array<float,16>& a,const std::array<float,16>& b){
+  std::array<float,16> result{};
+  for(size_t r=0;r<4;++r)for(size_t col=0;col<4;++col)for(size_t k=0;k<4;++k)
+    result[r*4+col]+=a[r*4+k]*b[k*4+col];
+  return result;
+}
 } // namespace
 std::array<uint32_t,2> DrawWingArchiveModel(NativeFrameContext& context){
   std::array<uint32_t,2> replaced{};
   auto asset=wing::LoadedModel();
   if(!asset||!native_scene_pass_camera||!context.inputs.registry||!context.view.scene)return replaced;
-  std::array<wing::Pose,2> poses{};unsigned count=0;
+  std::array<wing::Pose,2> poses{};std::array<unsigned,2> seats{};unsigned count=0;
   for(unsigned seat=0;seat<2;++seat)if(wing::ActiveSeat(seat)){
     auto pose=wing::ReadPose(seat);
     if(!pose.object)continue;
     bool registered=false;
     for(const auto& row:context.inputs.registry->entries)
       if(row&&row->object==pose.object&&row->type&&row->type->vtable==0x8200479c){registered=true;break;}
-    if(registered){poses[count]=pose;replaced[count]=pose.object;++count;}
+    if(registered){poses[count]=pose;seats[count]=seat;replaced[count]=pose.object;++count;}
   }
   if(!count){static bool logged=false;if(!logged){logged=true;REXLOG_WARN("Wing MDB replacement waiting for matching player render entry");}return {};}
   auto& state=State();std::lock_guard submission(state.submissions);std::lock_guard lock(state.mutex);
@@ -227,8 +281,9 @@ std::array<uint32_t,2> DrawWingArchiveModel(NativeFrameContext& context){
       else if(std::hypot(poses[i].vx,poses[i].vz)>.12f)clip=mesh.run_clip;
       else if(std::hypot(poses[i].vx,poses[i].vz)>.03f)clip=mesh.walk_clip;
       std::vector<std::array<float,8>> animated;
+      std::vector<std::array<float,16>> bone_world;
       if(clip>=0&&mesh.motion&&mesh.motion->Skin(uint32_t(clip),float(poses[i].tick)/60.f,
-          mesh.skin,mesh.bind_vertices,animated)){
+          mesh.skin,mesh.bind_vertices,animated,&bone_world)){
         recorder.SetTransientVertices(0,{reinterpret_cast<const uint8_t*>(animated.data()),animated.size()*sizeof(animated[0])},sizeof(Vertex));
         static uint64_t animated_frames=0;
         static std::vector<uint32_t> logged_clips;
@@ -252,6 +307,58 @@ std::array<uint32_t,2> DrawWingArchiveModel(NativeFrameContext& context){
         auto* image=section.texture<mesh.textures.size()?mesh.textures[section.texture].get():nullptr;
         recorder.SetTexture(NativeBackendStage::Pixel,0,image);
         recorder.DrawIndexed(section.count,section.first,int32_t(section.base));
+      }
+      // The EDF 4.1 equipment MDB is rigid and follows the same animated
+      // right-hand bone as the archived pilot. A weapon decode/draw failure
+      // never rolls back the successfully submitted character replacement.
+      if(mesh.right_hand>=0&&size_t(mesh.right_hand)<bone_world.size())try{
+        const auto catalog=wing::MountedCatalog();
+        const auto hud=wing::ReadSuit(seats[i]);
+        if(catalog&&hud.slot<2){
+          const auto equipment=wing::Deployment(seats[i]);
+          const auto& name=equipment[hud.slot].model;
+          if(!name.empty()){
+            const auto source=Weapons().Get(*catalog,name);
+            auto& weapon=WeaponMesh();
+            if(weapon.backend!=&backend||weapon.source!=source.get())weapon.Load(backend,*source,false);
+            auto weapon_desc=desc;
+            weapon_desc.vertex={static_cast<const uint8_t*>(weapon.vs->GetBufferPointer()),weapon.vs->GetBufferSize()};
+            weapon_desc.pixel={static_cast<const uint8_t*>(weapon.ps->GetBufferPointer()),weapon.ps->GetBufferSize()};
+            recorder.SetPipeline(backend.CreatePipeline(weapon_desc));
+            // The archived rigid weapon's barrel is +Z. PaleWing's te_r +Z
+            // points up, while te_r +X follows the character's aim forward.
+            // Keep the MDB grip origin at te_r, with no fabricated geometry.
+            constexpr std::array<float,16> grip{
+              0,0,-1,0, 0,1,0,0, 1,0,0,0, 0,0,0,1};
+            const auto weapon_to_pilot=Multiply(grip,bone_world[size_t(mesh.right_hand)]);
+            const auto attached=Multiply(weapon_to_pilot,transform);
+            recorder.SetConstants(NativeBackendStage::Vertex,0,
+              {reinterpret_cast<const uint8_t*>(attached.data()),sizeof(attached)});
+            recorder.SetIndexBuffer(*weapon.index,NativeBackendIndexFormat::Uint16,0);
+            recorder.SetVertexBuffer(0,*weapon.vertex,sizeof(Vertex),0);
+            recorder.SetSampler(NativeBackendStage::Pixel,0,weapon.sampler);
+            for(const auto& section:weapon.sections){
+              auto* image=section.texture<weapon.textures.size()?weapon.textures[section.texture].get():nullptr;
+              recorder.SetTexture(NativeBackendStage::Pixel,0,image);
+              recorder.DrawIndexed(section.count,section.first,int32_t(section.base));
+            }
+            static std::string last_weapon;
+            if(last_weapon!=name){last_weapon=name;
+              const auto& hand=bone_world[size_t(mesh.right_hand)];
+              REXLOG_INFO("Wing weapon MDB attached: {} seat={} hand={} model-space origin={:.2f},{:.2f},{:.2f} axes X={:.2f},{:.2f},{:.2f} Y={:.2f},{:.2f},{:.2f} Z={:.2f},{:.2f},{:.2f}",
+                name,seats[i],mesh.right_hand,hand[12],hand[13],hand[14],
+                hand[0],hand[1],hand[2],hand[4],hand[5],hand[6],hand[8],hand[9],hand[10]);}
+            recorder.SetPipeline(pipeline);
+            recorder.SetIndexBuffer(*mesh.index,NativeBackendIndexFormat::Uint16,0);
+            recorder.SetSampler(NativeBackendStage::Pixel,0,mesh.sampler);
+          }
+        }
+      }catch(const std::exception& e){
+        static bool warned=false;
+        if(!warned){warned=true;REXLOG_WARN("Wing weapon MDB unavailable: {}",e.what());}
+        recorder.SetPipeline(pipeline);
+        recorder.SetIndexBuffer(*mesh.index,NativeBackendIndexFormat::Uint16,0);
+        recorder.SetSampler(NativeBackendStage::Pixel,0,mesh.sampler);
       }
     }
     ++state.bind_generation;state.recorded={};

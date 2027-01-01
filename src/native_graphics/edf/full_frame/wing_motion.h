@@ -18,7 +18,8 @@ class WingMotion {
   // archive bind-pose mesh in that case.
   bool Skin(uint32_t clip,float seconds,const std::vector<WingSkinVertex>& skin,
             const std::vector<std::array<float,8>>& bind_vertices,
-            std::vector<std::array<float,8>>& output) const;
+            std::vector<std::array<float,8>>& output,
+            std::vector<std::array<float,16>>* bone_world=nullptr) const;
  private:
   using Matrix=std::array<float,16>;
   struct Bone {int parent=-1;Matrix local{},invbind{};};

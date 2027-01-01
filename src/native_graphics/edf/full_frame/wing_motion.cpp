@@ -108,7 +108,8 @@ std::array<float,3> WingMotion::Sample(int id,uint32_t frame,std::array<float,3>
   return value;
 }
 bool WingMotion::Skin(uint32_t index,float seconds,const std::vector<WingSkinVertex>& skin,
-  const std::vector<std::array<float,8>>& bind_vertices,std::vector<std::array<float,8>>& output) const{
+  const std::vector<std::array<float,8>>& bind_vertices,std::vector<std::array<float,8>>& output,
+  std::vector<std::array<float,16>>* bone_world) const{
   if(index>=actions_.size()||skin.size()!=bind_vertices.size())return false;
   const auto& clip=actions_[index];if(!clip.frames)return false;
   // CANM duration is stored in game ticks. The original per-clip duration
@@ -152,6 +153,7 @@ bool WingMotion::Skin(uint32_t index,float seconds,const std::vector<WingSkinVer
       return false;
     }
   }
+  if(bone_world)*bone_world=std::move(world);
   return true;
 }
 } // namespace edf::native

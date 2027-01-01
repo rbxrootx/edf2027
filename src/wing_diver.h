@@ -11,6 +11,7 @@ namespace edf::wing {
 struct Hud {
   bool active=false, flying=false, emergency=false;
   float energy=1.f;
+  uint8_t slot=0xff;
   int ammo=0, capacity=0;
   std::string weapon;
 };
@@ -25,6 +26,7 @@ struct ModelAsset {
   std::vector<std::vector<uint8_t>> textures;
 };
 std::shared_ptr<const ModelAsset> LoadedModel();
+std::shared_ptr<const edf::content::Catalog> MountedCatalog();
 std::jthread StartArsenal();
 std::shared_ptr<const std::vector<WeaponInfo>> Arsenal();
 std::string_view CategoryName(unsigned index);

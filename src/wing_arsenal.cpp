@@ -164,6 +164,10 @@ std::shared_ptr<const ModelAsset> LoadedModel() {
   auto& inv=Items(); std::lock_guard lock(inv.mutex);
   return inv.model_asset;
 }
+std::shared_ptr<const content::Catalog> MountedCatalog() {
+  auto& inv=Items(); std::lock_guard lock(inv.mutex);
+  return inv.archive;
+}
 std::shared_ptr<const List> Arsenal() {
   auto& inv=Items(); std::lock_guard l(inv.mutex);
   return inv.list;

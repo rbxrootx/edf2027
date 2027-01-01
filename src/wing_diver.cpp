@@ -239,6 +239,7 @@ void BeforeWeapons(uint8_t* base,uint32_t p) {
   hud.emergency=suit.generator.emergency;
   hud.flying=suit.generator.flying;
   const auto i=m.U32(p+reload::kSoldierWeaponIndex);
+  hud.slot=i<2?uint8_t(i):uint8_t(0xff);
   if(i<2 && suit.slots[i].configured) {
     hud.weapon=suit.gear[i].name;
     hud.ammo=suit.slots[i].remaining;
@@ -257,6 +258,7 @@ void AfterMovement(uint8_t* base,uint32_t p) {
   d.pose={p,suit.last,m.F32(p+272),m.F32(p+276),m.F32(p+280),m.F32(p+1300),m.F32(p+1296),
     m.F32(p+kVelocity),m.F32(p+kVelocity+4),m.F32(p+kVelocity+8),g.flying,suit.airborne};
   d.hud={ClearForFlight(m,p),g.flying,g.emergency,g.energy};
+  d.hud.slot=i<2?uint8_t(i):uint8_t(0xff);
   if(i<2 && suit.slots[i].configured) {
     d.hud.weapon=suit.gear[i].name;
     d.hud.ammo=suit.slots[i].remaining;
